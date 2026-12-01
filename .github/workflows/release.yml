@@ -147,13 +147,3 @@ jobs:
           generate_release_notes: true
           append_body: true
           tag_name: ${{ needs.create_release_tag.outputs.new_tag }}
-
-      - name: Update Documentation
-        run: |
-          curl -X POST \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${{ secrets.SECOND_REPO_PAT }}" \
-            https://api.github.com/repos/FutureProofHomes/Documentation/actions/workflows/update-binaries-xmos.yaml/dispatches \
-            -d '{"ref":"main", "inputs": {"xmos_release_tag": "${{ needs.create_release_tag.outputs.new_tag }}"}}'
-        env:
-          SECOND_REPO_PAT: ${{ secrets.SECOND_REPO_PAT }}
