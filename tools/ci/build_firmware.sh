@@ -39,15 +39,9 @@ setup_python_env "${XCORE_VOICE_ROOT}"
 
 # setup distribution folder
 DIST_DIR=${XCORE_VOICE_ROOT}/dist
-DIST_HOST_DIR=${XCORE_VOICE_ROOT}/dist_host
 mkdir -p ${DIST_DIR}
 
-if [ -d "${DIST_HOST_DIR}" ]; then
-    # add DIST_HOST_DIR to path.
-    #   This is used in CI for fatfs_mkimage
-    PATH="${DIST_HOST_DIR}":$PATH
-    find ${DIST_HOST_DIR} -type f -exec chmod a+x {} +
-fi
+fatfs_mkimage=
 
 readarray examples < ${INPUT_LIST}
 
@@ -64,9 +58,24 @@ for ((i = 0; i < ${#examples[@]}; i += 1)); do
     echo '* Building' ${name}, ${app_target} 'for' ${board}
     echo '******************************************************'
 
+    partition_config=()
+    if [ "$run_data_partition_target" = "Yes" ]; then
+        if [ -z "$fatfs_mkimage" ]; then
+            native_build_dir="${XCORE_VOICE_ROOT}/build_fatfs_mkimage"
+            log_errors cmake -S "${XCORE_VOICE_ROOT}/tools/fatfs_mkimage" -B "$native_build_dir" \
+                -G "$CI_CMAKE_GENERATOR" -DCMAKE_TOOLCHAIN_FILE= -DCMAKE_C_COMPILER=cc
+            log_errors cmake --build "$native_build_dir" --target fatfs_mkimage
+            fatfs_mkimage="${native_build_dir}/bin/fatfs_mkimage"
+            if [ -n "$MSYSTEM" ]; then
+                fatfs_mkimage+=.exe
+            fi
+        fi
+        partition_config+=("-DFATFS_MKIMAGE:FILEPATH=$fatfs_mkimage")
+    fi
+
     (cd ${path}; rm -rf build_${board})
     (cd ${path}; mkdir -p build_${board})
-    (cd ${path}/build_${board}; log_errors cmake ../ -G "$CI_CMAKE_GENERATOR" -DCMAKE_TOOLCHAIN_FILE=${toolchain_file} -DBOARD=${board} -DENABLE_ALL_FFVA_PIPELINES=1 -DALLOW_DIRTY_VERSIONING=ON; log_errors $CI_BUILD_TOOL ${app_target} $CI_BUILD_TOOL_ARGS)
+    (cd ${path}/build_${board}; log_errors cmake ../ -G "$CI_CMAKE_GENERATOR" -DCMAKE_TOOLCHAIN_FILE=${toolchain_file} -DBOARD=${board} -DENABLE_ALL_FFVA_PIPELINES=1 -DALLOW_DIRTY_VERSIONING=ON "${partition_config[@]}"; log_errors $CI_BUILD_TOOL ${app_target} $CI_BUILD_TOOL_ARGS)
     (cd ${path}/build_${board}; cp ${app_target}.xe ${DIST_DIR})
     
     if [ "$run_data_partition_target" = "Yes" ]; then

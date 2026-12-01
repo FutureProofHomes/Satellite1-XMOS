@@ -1,5 +1,12 @@
 query_tools_version()
 
+set(FATFS_MKIMAGE "" CACHE FILEPATH "Native fatfs_mkimage executable for data partition targets")
+set(FATFS_MKIMAGE_COMMAND fatfs_mkimage)
+set(FATFS_INPUT_FILE "${CMAKE_CURRENT_LIST_DIR}/filesystem_support/demo.txt")
+if(FATFS_MKIMAGE)
+    set(FATFS_MKIMAGE_COMMAND "${FATFS_MKIMAGE}")
+endif()
+
 foreach(FFVA_AP ${FFVA_PIPELINES_INT})
 
     set(FFVA_INT_COMPILE_DEFINITIONS
@@ -103,42 +110,39 @@ foreach(FFVA_AP ${FFVA_PIPELINES_INT})
     set(FATFS_FILE ${TARGET_NAME}_fat.fs)
     set(FATFS_CONTENTS_DIR ${TARGET_NAME}_fatmktmp)
 
-    add_custom_target(
-        ${FATFS_FILE} ALL
-        COMMAND ${CMAKE_COMMAND} -E rm -rf ${FATFS_CONTENTS_DIR}/fs/
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${FATFS_CONTENTS_DIR}/fs/
-        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_LIST_DIR}/filesystem_support/demo.txt ${FATFS_CONTENTS_DIR}/fs/
-        COMMAND fatfs_mkimage --input=${FATFS_CONTENTS_DIR} --output=${FATFS_FILE}
+    add_custom_command(
+        OUTPUT ${FATFS_FILE}
+        COMMAND ${CMAKE_COMMAND} -E rm -rf ${FATFS_CONTENTS_DIR}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${FATFS_CONTENTS_DIR}/contents/fs
+        COMMAND ${CMAKE_COMMAND} -E copy ${FATFS_INPUT_FILE} ${FATFS_CONTENTS_DIR}/contents/fs/
+        COMMAND ${FATFS_MKIMAGE_COMMAND} --input=${FATFS_CONTENTS_DIR}/contents
+                --output=${FATFS_CONTENTS_DIR}/${FATFS_FILE}
+        COMMAND ${CMAKE_COMMAND} -E rename ${FATFS_CONTENTS_DIR}/${FATFS_FILE} ${FATFS_FILE}
+        DEPENDS ${FATFS_INPUT_FILE} ${FATFS_MKIMAGE}
         COMMENT
             "Create filesystem"
         VERBATIM
     )
 
-    set_target_properties(${FATFS_FILE} PROPERTIES
-        ADDITIONAL_CLEAN_FILES ${FATFS_CONTENTS_DIR}
-    )
-
-    # The filesystem is the only component in the data partition, copy it to
-    # the assocated data partition file which is required for CI.
+    # The filesystem is the only component in the data partition. CI uses the
+    # standalone partition file, and both partition collection and flashing use it.
     add_custom_command(
         OUTPUT ${DATA_PARTITION_FILE}
         COMMAND ${CMAKE_COMMAND} -E copy ${FATFS_FILE} ${DATA_PARTITION_FILE}
-        DEPENDS
-            ${FATFS_FILE}
+        DEPENDS ${FATFS_FILE}
         COMMENT
             "Create data partition"
         VERBATIM
     )
-
-    list(APPEND DATA_PARTITION_FILE_LIST
-        ${FATFS_FILE}
-        ${DATA_PARTITION_FILE}
+    add_custom_target(make_partition_image_${TARGET_NAME} DEPENDS ${DATA_PARTITION_FILE})
+    set_target_properties(make_partition_image_${TARGET_NAME} PROPERTIES
+        ADDITIONAL_CLEAN_FILES ${FATFS_CONTENTS_DIR}
     )
 
     create_data_partition_directory(
         #[[ Target ]]                   ${TARGET_NAME}
-        #[[ Copy Files ]]               "${DATA_PARTITION_FILE_LIST}"
-        #[[ Dependencies ]]             "${DATA_PARTITION_FILE_LIST}"
+        #[[ Copy Files ]]               "${FATFS_FILE};${DATA_PARTITION_FILE}"
+        #[[ Dependencies ]]             make_partition_image_${TARGET_NAME}
     )
         
     create_flash_image_target(
@@ -152,8 +156,6 @@ foreach(FFVA_AP ${FFVA_PIPELINES_INT})
         #[[ Target ]]                  ${TARGET_NAME}
         #[[ Boot Partition Size ]]     0x100000
         #[[ Data Partition Contents ]] ${DATA_PARTITION_FILE}
-        #[[ Dependencies ]]            ${DATA_PARTITION_FILE}
+        #[[ Dependencies ]]            make_partition_image_${TARGET_NAME}
     )
-
-    unset(DATA_PARTITION_FILE_LIST)
 endforeach()
