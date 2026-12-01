@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Optional release tag. Leave empty to auto-bump for the selected branch.'
+        description: 'Optional XMOS release tag (e.g. v1.2.3 or v1.2.3-rc.1). Leave empty to auto-bump.'
         required: false
       package_revision:
         description: 'Debian packaging revision for the XMOS firmware package.'
@@ -51,18 +51,8 @@ jobs:
         with:
           fetch-depth: 0
       
-      - name: Set Manual Tag (if provided)
-        id: set_tag
-        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag != '' }}
-        run: echo "manual_tag=${{ github.event.inputs.tag }}" >> $GITHUB_OUTPUT
-      
-      - name: Get previous tag
-        id: previous_tag
-        run: |
-          echo "previous_tag=$(git describe --abbrev=0 --tags)" >> $GITHUB_OUTPUT
-
       - name: Bump version and create tag
-        if:  ${{ !steps.set_tag.outputs.manual_tag }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.tag == '' }}
         uses: anothrNick/github-tag-action@1.70.0
         id: bump
         env:
@@ -75,24 +65,43 @@ jobs:
           DRY_RUN: false # Set the tag to the commit.
           INITIAL_VERSION: 1.0.0 
       
-      - name: create tag with provided tag name
-        if:  ${{ steps.set_tag.outputs.manual_tag }}
+      - name: Create tag with provided tag name
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' }}
         id: manual_tagging
+        shell: bash
+        env:
+          MANUAL_TAG: ${{ inputs.tag }}
         run: |
-          cd ${{ env.RELEASE_SOURCES_DIR }}
-          git tag ${{ steps.set_tag.outputs.manual_tag }}
-          git push origin ${{ steps.set_tag.outputs.manual_tag }}    
-        
-      
+          python3 -B - <<'PY'
+          import os
+          import sys
+
+          sys.path.insert(0, "satellite-xmos-firmware")
+          from versioning import VERSION_REGEX, XMOSVersion
+
+          tag = os.environ["MANUAL_TAG"]
+          # Debian strips the optional v and requires an ASCII digit at the start.
+          if not tag.isascii() or not VERSION_REGEX.fullmatch(tag):
+              raise SystemExit("Expected an XMOS release tag such as v1.2.3 or v1.2.3-rc.1.")
+
+          version = XMOSVersion.from_string(tag)
+          # Firmware stores the version components and prerelease counter in bytes.
+          if max(version.major, version.minor, version.patch, version.pre_counter) > 255:
+              raise SystemExit("XMOS version components and the prerelease counter must be in 0–255.")
+          PY
+
+          git tag -- "$MANUAL_TAG" HEAD
+          tag_ref="refs/tags/$MANUAL_TAG"
+          git push --no-follow-tags origin "$tag_ref:$tag_ref"
+          printf 'tag=%s\n' "$MANUAL_TAG" >> "$GITHUB_OUTPUT"
+
       - name: Export tag name for release
-        if: ${{ steps.set_tag.outputs.manual_tag || steps.bump.outputs.tag }}
+        if: ${{ steps.manual_tagging.outputs.tag || steps.bump.outputs.tag }}
         id: set_release_tag
+        env:
+          RELEASE_TAG: ${{ steps.manual_tagging.outputs.tag || steps.bump.outputs.tag }}
         run: |
-            if [ -z "${{ steps.set_tag.outputs.manual_tag }}" ]; then
-              echo "release_tag=${{ steps.bump.outputs.tag }}" >> $GITHUB_OUTPUT
-            else
-              echo "release_tag=${{ steps.set_tag.outputs.manual_tag }}" >> $GITHUB_OUTPUT
-            fi
+          printf 'release_tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
       
   build_firmware:
     name: Build firmware
