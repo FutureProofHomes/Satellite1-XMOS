@@ -95,7 +95,7 @@ jobs:
             fi
       
   build_firmware:
-    name: Build host_app and firmware
+    name: Build firmware
     uses: ./.github/workflows/apps.yml
     needs: create_release_tag
     with:

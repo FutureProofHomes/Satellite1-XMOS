@@ -40,18 +40,16 @@ on:
 env:
   # XMOS xcore_builder sha-f51b269, with XTC Tools 15.3.1 for Linux x86-64.
   XCORE_BUILDER: "ghcr.io/xmos/xcore_builder@sha256:8f4eabab3f8f7cb4b094773a2820dc59e45950b9c825e168842c9d6b99d9f638"
-  HOST_APPS_ARTIFACT_NAME: "host_apps"
   FIRMWARE_ARTIFACT_NAME: "satellite1_firmware"
   DEBIAN_PACKAGE_ARTIFACT_NAME: "satellite1_firmware_deb"
 
 jobs:
   preflight:
-    name: Check firmware version and manifest
+    name: Check firmware version
     runs-on: ubuntu-latest
     outputs:
       firmware_version: ${{ steps.resolve_version.outputs.firmware_version }}
       package_debian: ${{ steps.resolve_version.outputs.package_debian }}
-      requires_data_partition: ${{ steps.check_manifest.outputs.requires_data_partition }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -99,47 +97,10 @@ jobs:
           printf 'Firmware version: %s\n' "$version"
           printf 'firmware_version=%s\npackage_debian=%s\n' "$version" "$package_debian" >> "$GITHUB_OUTPUT"
 
-      - name: Check for data partition builds
-        id: check_manifest
-        run: |
-          if awk '$1 !~ /^#/ && $3 == "Yes" { found = 1 } END { exit !found }' tools/ci/firmwares.txt; then
-            echo "requires_data_partition=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "requires_data_partition=false" >> "$GITHUB_OUTPUT"
-          fi
-
-  build_host_apps:
-    name: Build host applications
-    runs-on: ubuntu-latest
-    needs: preflight
-    if: ${{ needs.preflight.outputs.requires_data_partition == 'true' }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          submodules: recursive
-
-      - name: Pull XCORE builder
-        run: |
-          docker pull ${XCORE_BUILDER}
-
-      - name: Build
-        run: |
-          docker run --rm -u $(id -u):$(id -g) -w /ws -v ${{github.workspace}}:/ws ${XCORE_BUILDER} bash -l tools/ci/build_host_apps.sh
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.HOST_APPS_ARTIFACT_NAME }}
-          path: ./dist_host
-
   build_firmware:
     name: Build satellite xmos firmware
     runs-on: ubuntu-latest
-    needs:
-      - preflight
-      - build_host_apps
-    if: ${{ always() && needs.preflight.result == 'success' && (needs.build_host_apps.result == 'success' || needs.build_host_apps.result == 'skipped') }}
+    needs: preflight
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -161,13 +122,6 @@ jobs:
               exit 1
             fi
           '
-
-      - name: Download host build artifacts
-        if: ${{ needs.preflight.outputs.requires_data_partition == 'true' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ env.HOST_APPS_ARTIFACT_NAME }}
-          path: ./dist_host
 
       - name: Write firmware version
         env:

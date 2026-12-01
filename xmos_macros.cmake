@@ -132,7 +132,7 @@ endmacro()
 ## create_data_partition_directory(_EXECUTABLE_TARGET_NAME _FILES_TO_COPY _OPTIONAL_DEPENDS_TARGETS)
 macro(create_data_partition_directory)
   if(${ARGC} EQUAL 2)
-    add_custom_target(make_data_partition_${ARGV0} ALL
+    add_custom_target(make_data_partition_${ARGV0}
       COMMAND ${CMAKE_COMMAND} -E rm -rf ${ARGV0}_data_partition/
         COMMAND ${CMAKE_COMMAND} -E make_directory ${ARGV0}_data_partition/
         COMMAND ${CMAKE_COMMAND} -E copy ${ARGV1} ${ARGV0}_data_partition/
@@ -141,7 +141,7 @@ macro(create_data_partition_directory)
         VERBATIM
     )
   elseif(${ARGC} EQUAL 3)
-    add_custom_target(make_data_partition_${ARGV0} ALL
+    add_custom_target(make_data_partition_${ARGV0}
       COMMAND ${CMAKE_COMMAND} -E rm -rf ${ARGV0}_data_partition/
       COMMAND ${CMAKE_COMMAND} -E make_directory ${ARGV0}_data_partition/
       COMMAND ${CMAKE_COMMAND} -E copy ${ARGV1} ${ARGV0}_data_partition/
