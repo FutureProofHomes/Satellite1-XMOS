@@ -43,6 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       new_tag: ${{ steps.set_release_tag.outputs.release_tag }} 
+      prerelease: ${{ steps.set_release_tag.outputs.prerelease }}
       firmware_artifact_name: ${{ env.FIRMWARE_ARTIFACT_NAME }}
     
     steps:
@@ -95,13 +96,24 @@ jobs:
           git push --no-follow-tags origin "$tag_ref:$tag_ref"
           printf 'tag=%s\n' "$MANUAL_TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Export tag name for release
+      - name: Export release tag and prerelease status
         if: ${{ steps.manual_tagging.outputs.tag || steps.bump.outputs.tag }}
         id: set_release_tag
         env:
           RELEASE_TAG: ${{ steps.manual_tagging.outputs.tag || steps.bump.outputs.tag }}
         run: |
-          printf 'release_tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          python3 -B - >> "$GITHUB_OUTPUT" <<'PY'
+          import os
+          import sys
+
+          sys.path.insert(0, "satellite-xmos-firmware")
+          from versioning import XMOSVersion
+
+          tag = os.environ["RELEASE_TAG"]
+          version = XMOSVersion.from_string(tag)
+          print(f"release_tag={tag}")
+          print(f"prerelease={'true' if version.pre_release else 'false'}")
+          PY
       
   build_firmware:
     name: Build firmware
@@ -156,3 +168,4 @@ jobs:
           generate_release_notes: true
           append_body: true
           tag_name: ${{ needs.create_release_tag.outputs.new_tag }}
+          prerelease: ${{ needs.create_release_tag.outputs.prerelease == 'true' }}
