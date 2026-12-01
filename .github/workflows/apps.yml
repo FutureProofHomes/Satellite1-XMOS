@@ -41,7 +41,8 @@ on:
         default: "1"
 
 env:
-  XCORE_BUILDER: "ghcr.io/xmos/xcore_builder:v3.1"
+  # XMOS xcore_builder sha-f51b269, with XTC Tools 15.3.1 for Linux x86-64.
+  XCORE_BUILDER: "ghcr.io/xmos/xcore_builder@sha256:8f4eabab3f8f7cb4b094773a2820dc59e45950b9c825e168842c9d6b99d9f638"
   HOST_APPS_ARTIFACT_NAME: "host_apps"
   FIRMWARE_ARTIFACT_NAME: "satellite1_firmware"
   DEBIAN_PACKAGE_ARTIFACT_NAME: "satellite1_firmware_deb"
@@ -106,6 +107,18 @@ jobs:
       - name: Pull Docker builder
         run: |
           docker pull ${XCORE_BUILDER}
+
+      - name: Verify XTC Tools version
+        run: |
+          docker run --rm "$XCORE_BUILDER" bash -lc '
+            set -e
+            version=$(xcc --version)
+            printf "%s\n" "$version"
+            if ! grep -Fxq "XTC version: 15.3.1" <<< "$version"; then
+              echo "Expected XMOS XTC Tools 15.3.1" >&2
+              exit 1
+            fi
+          '
 
       - name: Download host build artifacts
         if: ${{ needs.manifest_preflight.outputs.requires_data_partition == 'true' }}
