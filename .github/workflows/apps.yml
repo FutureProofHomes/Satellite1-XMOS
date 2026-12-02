@@ -131,7 +131,10 @@ jobs:
       
       - name: Build
         run: |
-          docker run --rm -u $(id -u):$(id -g) -w /ws -v ${{github.workspace}}:/ws ${XCORE_BUILDER} bash -l tools/ci/build_firmware.sh tools/ci/firmwares.txt
+          # Only upload output from this build.
+          rm -rf -- ./dist
+          docker run --rm -u "$(id -u):$(id -g)" -w /ws -v "$GITHUB_WORKSPACE:/ws" \
+            "$XCORE_BUILDER" bash -l tools/ci/build_firmware.sh tools/ci/firmwares.txt
 
       - name: Save metadata
         run: |
@@ -148,6 +151,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.firmware_artifact_name || env.FIRMWARE_ARTIFACT_NAME }}
+          if-no-files-found: error
+          overwrite: true
           path: |
             ./dist/*.*
             !./dist/*.deb
@@ -157,4 +162,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.DEBIAN_PACKAGE_ARTIFACT_NAME }}
+          if-no-files-found: error
+          overwrite: true
           path: ./dist/*.deb

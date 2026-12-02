@@ -29,21 +29,24 @@ on:
         default: "1"
 
 env:
-  TMP_SOURCES_DIR: ${{ github.workspace }}/tmp/src
   RELEASE_SOURCES_DIR: ${{ github.workspace }}/release/src
   RELEASE_ASSETS_DIR: ${{ github.workspace }}/release/assets
+  RELEASE_DEBIAN_DIR: ${{ github.workspace }}/release/debian
   FIRMWARE_ARTIFACT_NAME: "satellite_firmware_apps"
   DEBIAN_PACKAGE_ARTIFACT_NAME: "satellite1_firmware_deb"
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  create_release_tag:  
-    name: Bump version and create tag
+  resolve_release:
+    name: Resolve release version
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     outputs:
-      new_tag: ${{ steps.set_release_tag.outputs.release_tag }} 
-      prerelease: ${{ steps.set_release_tag.outputs.prerelease }}
+      new_tag: ${{ steps.version.outputs.release_tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
       firmware_artifact_name: ${{ env.FIRMWARE_ARTIFACT_NAME }}
     
     steps:
@@ -52,8 +55,48 @@ jobs:
         with:
           fetch-depth: 0
       
-      - name: Bump version and create tag
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.tag == '' }}
+      - name: Find saved release decision
+        id: saved_version
+        if: ${{ github.run_attempt != '1' && (github.event_name != 'workflow_dispatch' || inputs.tag == '') }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_api="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          record=$(gh api --paginate "$run_api/artifacts?name=release-version&per_page=100" \
+            --jq '.artifacts[] | if .expired then "expired" else "available" end')
+          case "$record" in
+            available) echo "exists=true" >> "$GITHUB_OUTPUT" ;;
+            '')
+              # A missing record is safe to recreate only if no earlier attempt saved it.
+              prior_decision=$(gh api --paginate "$run_api/jobs?filter=all&per_page=100" \
+                --jq '.jobs[] | select(.name == "Resolve release version" and .status == "completed") |
+                      select(.conclusion == "success" or
+                        (.conclusion != "skipped" and ((.steps // []) | length) == 0) or
+                        any(.steps[]?; .name == "Retain selected release version for retries" and .conclusion == "success")) |
+                      .name')
+              if [[ -n "$prior_decision" ]]; then
+                echo "Cannot confirm the missing release decision was never saved; refusing to select a different version." >&2
+                exit 1
+              fi
+              echo "exists=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "The saved release decision is expired or ambiguous." >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Restore selected release version
+        if: ${{ steps.saved_version.outputs.exists == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: release-version
+          path: ${{ runner.temp }}/release-version
+          github-token: ${{ github.token }}
+
+      - name: Select next version
+        if: ${{ steps.saved_version.outputs.exists != 'true' && (github.event_name != 'workflow_dispatch' || inputs.tag == '') }}
         uses: anothrNick/github-tag-action@1.70.0
         id: bump
         env:
@@ -63,24 +106,48 @@ jobs:
           WITH_V: true
           PRERELEASE: ${{ github.ref_name != 'main' }}
           PRERELEASE_SUFFIX: ${{ github.ref_name == 'staging' && 'beta' || 'alpha' }}
-          DRY_RUN: false # Set the tag to the commit.
-          INITIAL_VERSION: 1.0.0 
-      
-      - name: Create tag with provided tag name
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' }}
-        id: manual_tagging
+          DRY_RUN: 'true'
+          INITIAL_VERSION: 1.0.0
+
+      - name: Validate and export release version
+        id: version
         shell: bash
         env:
           MANUAL_TAG: ${{ inputs.tag }}
+          AUTO_TAG: ${{ steps.bump.outputs.tag }}
+          AUTO_OLD_TAG: ${{ steps.bump.outputs.old_tag }}
+          RESTORE_VERSION: ${{ steps.saved_version.outputs.exists }}
+          VERSION_RECORD: ${{ runner.temp }}/release-version/tag.txt
         run: |
           python3 -B - <<'PY'
           import os
+          from pathlib import Path
           import sys
 
           sys.path.insert(0, "satellite-xmos-firmware")
           from versioning import VERSION_REGEX, XMOSVersion
 
-          tag = os.environ["MANUAL_TAG"]
+          record = Path(os.environ["VERSION_RECORD"])
+          manual_tag = os.environ["MANUAL_TAG"]
+          restore = os.environ["RESTORE_VERSION"] == "true"
+          if manual_tag:
+              tag = manual_tag
+          elif restore:
+              tag = record.read_text()
+          else:
+              tag = os.environ["AUTO_TAG"]
+              # The pinned action returns old_tag == tag for #none. A same-commit
+              # tag returned by its no-new-commits path has no old_tag output.
+              if tag and tag == os.environ["AUTO_OLD_TAG"]:
+                  tag = "skip"
+
+          if not manual_tag and tag == "skip":
+              if not restore:
+                  record.parent.mkdir(parents=True, exist_ok=True)
+                  record.write_text(tag)
+              print("Automatic version selection skipped this release.")
+              sys.exit(0)
+
           # Debian strips the optional v and requires an ASCII digit at the start.
           if not tag.isascii() or not VERSION_REGEX.fullmatch(tag):
               raise SystemExit("Expected an XMOS release tag such as v1.2.3 or v1.2.3-rc.1.")
@@ -89,74 +156,101 @@ jobs:
           # Firmware stores the version components and prerelease counter in bytes.
           if max(version.major, version.minor, version.patch, version.pre_counter) > 255:
               raise SystemExit("XMOS version components and the prerelease counter must be in 0–255.")
+
+          if not restore and not manual_tag:
+              record.parent.mkdir(parents=True, exist_ok=True)
+              record.write_text(tag)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"release_tag={tag}", file=output)
+              print(f"prerelease={'true' if version.pre_release else 'false'}", file=output)
           PY
 
-          git tag -- "$MANUAL_TAG" HEAD
-          tag_ref="refs/tags/$MANUAL_TAG"
-          git push --no-follow-tags origin "$tag_ref:$tag_ref"
-          printf 'tag=%s\n' "$MANUAL_TAG" >> "$GITHUB_OUTPUT"
+      - name: Retain selected release version for retries
+        if: ${{ steps.saved_version.outputs.exists != 'true' && (github.event_name != 'workflow_dispatch' || inputs.tag == '') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-version
+          path: ${{ runner.temp }}/release-version/tag.txt
+          retention-days: 30
+          if-no-files-found: error
 
-      - name: Export release tag and prerelease status
-        if: ${{ steps.manual_tagging.outputs.tag || steps.bump.outputs.tag }}
-        id: set_release_tag
+      - name: Check release tag availability
+        if: ${{ steps.version.outputs.release_tag != '' }}
         env:
-          RELEASE_TAG: ${{ steps.manual_tagging.outputs.tag || steps.bump.outputs.tag }}
-        run: |
-          python3 -B - >> "$GITHUB_OUTPUT" <<'PY'
-          import os
-          import sys
+          RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
+        run: bash tools/ci/release_tag.sh check
 
-          sys.path.insert(0, "satellite-xmos-firmware")
-          from versioning import XMOSVersion
-
-          tag = os.environ["RELEASE_TAG"]
-          version = XMOSVersion.from_string(tag)
-          print(f"release_tag={tag}")
-          print(f"prerelease={'true' if version.pre_release else 'false'}")
-          PY
-      
   build_firmware:
     name: Build firmware
     uses: ./.github/workflows/apps.yml
-    needs: create_release_tag
+    needs: resolve_release
+    if: ${{ needs.resolve_release.outputs.new_tag != '' }}
     with:
-      firmware_artifact_name: ${{ needs.create_release_tag.outputs.firmware_artifact_name }}
-      firmware_version_string: ${{ needs.create_release_tag.outputs.new_tag }}
+      firmware_artifact_name: ${{ needs.resolve_release.outputs.firmware_artifact_name }}
+      firmware_version_string: ${{ needs.resolve_release.outputs.new_tag }}
       package_revision: ${{ github.event.inputs.package_revision || '1' }}
 
   create_release:
     name: Release Firmware
     needs:
-      - create_release_tag
+      - resolve_release
       - build_firmware
     runs-on: ubuntu-latest
-    
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: release-tag-${{ needs.resolve_release.outputs.new_tag }}
+      cancel-in-progress: false
+
     steps:
+      - name: Checkout workflow commit
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+
       - name: Get Release Binaries
         uses: actions/download-artifact@v4
         with:
           name: ${{ env.FIRMWARE_ARTIFACT_NAME }}
           path: ${{ env.RELEASE_SOURCES_DIR }}
+          github-token: ${{ github.token }}
 
       - name: Get Debian package
         uses: actions/download-artifact@v4
         with:
           name: ${{ env.DEBIAN_PACKAGE_ARTIFACT_NAME }}
-          path: ${{ github.workspace }}/release/debian
+          path: ${{ env.RELEASE_DEBIAN_DIR }}
+          github-token: ${{ github.token }}
 
-      - name: Zip Release Binaries
+      - name: Prepare release assets
+        shell: bash
         run: |
-          cd ${{ env.RELEASE_SOURCES_DIR }}
-          zip -r --symlinks ${{ env.RELEASE_SOURCES_DIR }}/${{ env.FIRMWARE_ARTIFACT_NAME }}.zip .
+          shopt -s nullglob
+          packages=("$RELEASE_DEBIAN_DIR"/*.deb)
+          if (( ${#packages[@]} != 1 )); then
+            echo "Expected exactly one Debian package." >&2
+            exit 1
+          fi
+          factory="$RELEASE_SOURCES_DIR/satellite1_firmware_fixed_delay.factory"
+          for asset in "$factory.bin" "$factory.md5" "${packages[0]}"; do
+            if [[ ! -f "$asset" || ! -s "$asset" ]]; then
+              echo "Missing or empty release asset: $asset" >&2
+              exit 1
+            fi
+          done
 
-      - name: Prepare standalone factory assets
-        run: |
-          mkdir -p ${{ env.RELEASE_ASSETS_DIR }}
-          cp ${{ env.RELEASE_SOURCES_DIR }}/satellite1_firmware_fixed_delay.factory.bin ${{ env.RELEASE_ASSETS_DIR }}/satellite1_xmos.factory.bin
-          cp ${{ env.RELEASE_SOURCES_DIR }}/satellite1_firmware_fixed_delay.factory.md5 ${{ env.RELEASE_ASSETS_DIR }}/satellite1_xmos.factory.md5
+          mkdir -p "$RELEASE_ASSETS_DIR"
+          cp "$factory.bin" "$RELEASE_ASSETS_DIR/satellite1_xmos.factory.bin"
+          cp "$factory.md5" "$RELEASE_ASSETS_DIR/satellite1_xmos.factory.md5"
+          cd "$RELEASE_SOURCES_DIR"
+          zip -r --symlinks "$FIRMWARE_ARTIFACT_NAME.zip" .
 
-      - run: tree ${{ env.RELEASE_SOURCES_DIR }}
-      
+      - name: Publish release tag
+        env:
+          RELEASE_TAG: ${{ needs.resolve_release.outputs.new_tag }}
+        run: bash tools/ci/release_tag.sh publish
+
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
@@ -164,8 +258,10 @@ jobs:
             ${{ env.RELEASE_SOURCES_DIR }}/${{ env.FIRMWARE_ARTIFACT_NAME }}.zip
             ${{ env.RELEASE_ASSETS_DIR }}/satellite1_xmos.factory.bin
             ${{ env.RELEASE_ASSETS_DIR }}/satellite1_xmos.factory.md5
-            ${{ github.workspace }}/release/debian/*.deb
+            ${{ env.RELEASE_DEBIAN_DIR }}/*.deb
+          fail_on_unmatched_files: true
           generate_release_notes: true
           append_body: true
-          tag_name: ${{ needs.create_release_tag.outputs.new_tag }}
-          prerelease: ${{ needs.create_release_tag.outputs.prerelease == 'true' }}
+          tag_name: ${{ needs.resolve_release.outputs.new_tag }}
+          prerelease: ${{ needs.resolve_release.outputs.prerelease == 'true' }}
+          target_commitish: ${{ github.sha }}
