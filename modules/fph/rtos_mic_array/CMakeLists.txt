@@ -9,9 +9,17 @@ endif()
 if((${CMAKE_SYSTEM_NAME} STREQUAL XCORE_XS3A) OR (${CMAKE_SYSTEM_NAME} STREQUAL XCORE_XS2A))
     ## Create library target
     add_library(fph_rtos_drivers_mic_array INTERFACE)
+    set(MIC_ARRAY_DRIVER ${LIB_RTOS_MIC_ARRAY_PATH}/src/rtos_mic_array.c)
+    if(SATELLITE1_SPEAKER_EQ AND SATELLITE1_SPEAKER_EQ_PLAYOUT_PREFILL)
+        include(timestamped_capture.cmake)
+        target_sources(fph_rtos_drivers_mic_array INTERFACE
+            "$<IF:$<BOOL:$<TARGET_PROPERTY:SATELLITE1_TIMESTAMPED_CAPTURE>>,${TIMESTAMPED_MIC_ARRAY_DRIVER},${MIC_ARRAY_DRIVER}>"
+        )
+    else()
+        target_sources(fph_rtos_drivers_mic_array INTERFACE ${MIC_ARRAY_DRIVER})
+    endif()
     target_sources(fph_rtos_drivers_mic_array
         INTERFACE
-            ${LIB_RTOS_MIC_ARRAY_PATH}/src/rtos_mic_array.c
             ${LIB_RTOS_MIC_ARRAY_PATH}/src/rtos_mic_array_rpc.c
             vanilla/mic_array_vanilla.cpp
     )

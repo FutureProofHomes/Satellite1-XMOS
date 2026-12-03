@@ -26,6 +26,7 @@
 #include "audio_pipeline.h"
 #include "audio_pipeline_io.h"
 #include "speaker_pipeline.h"
+#include "speaker_eq/speaker_reference.h"
 #include "dfu_servicer.h"
 #include "gpio/gpio_servicer.h"
 #include "led_ring/led_ring_servicer.h"
@@ -49,7 +50,16 @@ static int32_t mic_gain_10x(int32_t sample)
 }
 
 #if ON_TILE(SPEAKER_PIPELINE_TILE_NO)
+#if !SPEAKER_REFERENCE_ALIGNED
 rtos_osal_queue_t *ref_input_queue;
+#endif
+
+#if appconfSPEAKER_EQ_ENABLED
+size_t speaker_pipeline_dac_queued_frames(void)
+{
+    return rtos_i2s_tx_1_queued_frames(i2s_ctx);
+}
+#endif
 
 void speaker_pipeline_input(speaker_pcm_t *pcm)
 {
@@ -82,7 +92,8 @@ void speaker_pipeline_output(const speaker_pcm_t *pcm)
                 (int32_t*) tmp,
                 frame_count,
                 portMAX_DELAY);
-    
+
+#if !SPEAKER_REFERENCE_ALIGNED
     void* frame_data;
     frame_data = pvPortMalloc( appconfAUDIO_PIPELINE_FRAME_ADVANCE * appconfMIC_PIPELINE_REF_CHANNELS * sizeof( int32_t ));
     
@@ -109,6 +120,7 @@ void speaker_pipeline_output(const speaker_pcm_t *pcm)
     
     // send to microphone pipeline as reference
     (void) rtos_osal_queue_send(ref_input_queue, &frame_data, RTOS_OSAL_WAIT_FOREVER);
+#endif
 }
 #endif
 
@@ -138,7 +150,7 @@ void audio_pipeline_capture(void *mic_samples,
         }
     }
 
-#if ON_TILE(SPEAKER_PIPELINE_TILE_NO)
+#if ON_TILE(SPEAKER_PIPELINE_TILE_NO) && !SPEAKER_REFERENCE_ALIGNED
     //read the speaker pipeline output as reference
     void *frame_data;
     (void) rtos_osal_queue_receive(ref_input_queue, &frame_data, RTOS_OSAL_WAIT_FOREVER);
@@ -150,17 +162,25 @@ void audio_pipeline_capture(void *mic_samples,
     }
 
     rtos_osal_free(frame_data);
-#else
+#elif !SPEAKER_REFERENCE_ALIGNED
     (void) reference_left;
     (void) reference_right;
 #endif
 
 
     /* Receive the next frame from the PDM microphones. */
+#if SPEAKER_REFERENCE_ALIGNED
+    _Static_assert(appconfAUDIO_PIPELINE_FRAME_ADVANCE == SPEAKER_REFERENCE_SAMPLES &&
+                   appconfAUDIO_PIPELINE_SAMPLE_RATE == 16000, "Speaker reference requires 240 samples at 16 kHz");
+    const size_t received = rtos_mic_array_rx(mic_array_ctx, mic_ptr, frame_count, portMAX_DELAY);
+    xassert(received == SPEAKER_REFERENCE_SAMPLES);
+    speaker_reference_capture(reference_left, reference_right);
+#else
     rtos_mic_array_rx(mic_array_ctx,
                       mic_ptr,
                       frame_count,
                       portMAX_DELAY);
+#endif
 
     int32_t (*mic_rows)[frame_count] = mic_samples;
     for (size_t ch = 0; ch < appconfMIC_PIPELINE_INPUT_CHANNELS; ++ch) {
@@ -366,8 +386,10 @@ void startup_task(void *arg)
 
 
 #if ON_TILE(SPEAKER_PIPELINE_TILE_NO)
+#if !SPEAKER_REFERENCE_ALIGNED
     ref_input_queue = rtos_osal_malloc( sizeof(rtos_osal_queue_t) );
     rtos_osal_queue_create(ref_input_queue, NULL, 2, sizeof(void *));
+#endif
     speaker_pipeline_init();
 #endif
 

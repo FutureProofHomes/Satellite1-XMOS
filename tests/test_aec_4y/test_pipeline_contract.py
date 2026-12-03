@@ -51,7 +51,7 @@ typedef struct {
     stages = ""
     if channels == 4:
         stages = function(FIXED / "audio_pipeline_t0.c", "stage_average_aec_residuals")
-        stages += function(FIXED / "audio_pipeline_t1.c", "mix_stereo_reference_to_mono")
+        stages += function(FIXED / "audio_pipeline_t1.c", "select_aec_reference")
         stages += function(FIXED / "audio_pipeline_t1.c", "audio_pipeline_input_i").replace(
             "audio_pipeline_input_i", "tile1_input")
         stages += function(FIXED / "audio_pipeline_t1.c", "audio_pipeline_output_i").replace(
@@ -67,6 +67,7 @@ typedef struct {
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include "speaker_eq/speaker_reference.h"
 #define MIC_ARRAY_CONFIG_MIC_COUNT CHANNELS
 #define MIC_ARRAY_CONFIG_SAMPLES_PER_FRAME 240
 #define appconfMIC_PIPELINE_PROC_CHANNELS CHANNELS
@@ -298,7 +299,7 @@ int main(void) {
             f->aec_reference_audio_samples[0][i] = pairs[n][0];
             f->aec_reference_audio_samples[1][i] = pairs[n][1];
         }
-        mix_stereo_reference_to_mono(f);
+        select_aec_reference(f);
         for (unsigned i = 0; i < 240; ++i) {
             assert(f->aec_reference_audio_samples[0][i] == ((int64_t)pairs[n][0] + pairs[n][1]) / 2);
             assert(f->aec_reference_audio_samples[1][i] == pairs[n][1]);
@@ -332,7 +333,7 @@ int main(void) {
     flags = (["-target=XCORE-AI-EXPLORER", "-mcmodel=large", "-Os"]
         if backend == "xcore" else ["-fsanitize=undefined,address", "-fno-sanitize-recover=all"])
     subprocess.run([compiler, "-std=c11", "-Werror=implicit-function-declaration", *flags,
-        f"-DCHANNELS={channels}", f"-DSAMPLE_RATE={sample_rate}",
+        f"-DCHANNELS={channels}", f"-DSAMPLE_RATE={sample_rate}", "-I", str(FIRMWARE / "src"),
         str(harness), "-o", str(binary)], check=True)
     subprocess.run((["xsim"] if backend == "xcore" else []) + [str(binary)], check=True)
 

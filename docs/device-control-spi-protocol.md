@@ -28,6 +28,7 @@ The protocol version is returned by reading `CONTROL_GET_VERSION` from
 | `211` | `GPIO_CONTROLLER_RESOURCE_IN_A` | GPIO servicer | Registered by current Satellite1 board config |
 | `212` | `GPIO_CONTROLLER_RESOURCE_IN_B` | GPIO servicer | Defined, but not registered by current Satellite1 board config |
 | `221` | `GPIO_CONTROLLER_RESOURCE_OUT_A` | GPIO servicer | Defined, but not registered by current Satellite1 board config |
+| `231` | `SPEAKER_EQ_RESID` | Speaker EQ servicer | Registered on tile 1 when speaker EQ and SPI device control are enabled |
 | `240` | `DFU_CONTROLLER_SERVICER_RESID` | DFU servicer | Registered when SPI device control is enabled |
 
 The current Satellite1 board config initializes two GPIO resource descriptors but
@@ -335,6 +336,63 @@ Image status flags:
 | --- | --- | --- |
 | `0` | `0x01` | Upgrade image present |
 | `1` | `0x02` | Data partition available after the DFU image area |
+
+### Speaker EQ Servicer
+
+Resource `231` implements speaker EQ API **1.0**. EQ starts bypassed. A host
+can write the profiles and select live processing with `SET_ROUTING`.
+`GET_INFO` detects support; the resource is absent in EQ-off builds.
+The standard `fixed_delay` build includes EQ by default. Set
+`SATELLITE1_SPEAKER_EQ=OFF` to build without it.
+
+| Command | ID | Direction | Data bytes | SPI request payload bytes |
+| --- | --- | --- | --- | --- |
+| `GET_INFO` | `0` | Read | 40 | 41 |
+| `GET_STATS` | `1` | Read | 48 | 49 |
+| `SET_ROUTING` | `2` | Write | 2 | 2 |
+| `SET_SLOT` | `3` | Write | 214 | 214 |
+| `GET_SLOT` | `4` | Read | 214 | 215 |
+| `SET_AEC_REFERENCE` (optional) | `5` | Write | 1 | 1 |
+| `GET_AEC_REFERENCE` (optional) | `6` | Read | 1 | 2 |
+
+Lengths are exact. Reads set bit 7 and reserve the first payload byte for
+command status. Multi-byte data is little endian; floats are IEEE-754 binary32.
+The field offsets, filter IDs and bounds are defined in
+[`speaker_eq_cmds.h`](../satellite-xmos-firmware/src/speaker_eq/speaker_eq_cmds.h).
+
+The optional AEC reference commands set and read the mono reference selection:
+`0` averages left and right, `1` uses left, and `2` uses right. Reset starts in
+mode `0`. The host sends the speaker DAC's applied channel mode when the
+speaker is the only selected output, and mode `0` for line-out, including when
+both outputs are selected. Probe with `GET_AEC_REFERENCE` and verify writes by
+readback. Earlier API 1.0 builds do not implement these commands and always
+average left and right. This setting does not affect EQ routing or DAC samples.
+
+`SET_ROUTING` sends one byte for enable (`0` or `1`) and one for the profile
+(`0` none, `1` speaker, `2` line-out). A slot stores up to 14 filters using up
+to 16 biquad sections. A valid slot write queues a design; poll `GET_INFO`
+for pending, accepted, or rejected-for-headroom status. A rejected design
+preserves the previous bank. `GET_SLOT` reads back the slot most recently
+written. The bank sequence in `GET_INFO` advances only when playback routing
+changes or the selected profile receives an accepted design.
+
+Both lanes use the same coefficient snapshot for the full chunk. Bypass
+passes PCM bit-exactly after a 128-sample transition. Compatible filter edits
+glide; structural changes crossfade over 128 samples. With playout prefill
+enabled, the AEC reference is derived from timestamped TX1 output periods,
+including the stereo pair the DAC path holds across an underrun. Capture
+uses the playback history at the timestamp of its PDM block; it does not
+wait for playback. Missing history produces a zero reference for that block.
+
+`GET_STATS` still reports processing time per channel and counts a stereo
+chunk once if either channel exceeds 4 ms. This count is independent of the
+overload watchdog. The watchdog uses same-chunk dispatch-to-join wall time,
+including worker synchronization. The initial budget is 13 ms when the DAC
+ring has at least one chunk or has already drained; otherwise it is the
+remaining ring playout time minus 2 ms, floored at zero. Three consecutive
+over-budget chunks on the same active bank latch overload bypass. The next
+chunk fades both lanes to dry; a new published bank clears the latch. A
+no-op routing write or a write to the unused profile does not clear it.
 
 ## Changelog
 

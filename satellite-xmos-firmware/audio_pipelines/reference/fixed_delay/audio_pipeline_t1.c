@@ -21,6 +21,8 @@
 #include "audio_pipeline.h"
 #include "audio_pipeline_dsp.h"
 #include "audio_pipeline_io.h"
+#include "speaker_eq/speaker_eq.h"
+#include "speaker_eq/speaker_reference.h"
 
 #if appconfAUDIO_PIPELINE_FRAME_ADVANCE != 240
 #error This pipeline is only configured for 240 frame advance
@@ -32,13 +34,16 @@ static stage_delay_ctx_t DWORD_ALIGNED delay_buf_state = {};
 #endif
 static aec_ctx_t DWORD_ALIGNED aec_state = {};
 
-static void mix_stereo_reference_to_mono(frame_data_t *frame_data)
+static void select_aec_reference(frame_data_t *frame_data)
 {
-    for (size_t i = 0; i < appconfAUDIO_PIPELINE_FRAME_ADVANCE; ++i) {
-        int64_t sum = (int64_t)frame_data->aec_reference_audio_samples[0][i] +
-                      frame_data->aec_reference_audio_samples[1][i];
-        frame_data->aec_reference_audio_samples[0][i] = (int32_t)(sum / 2);
-    }
+#if SPEAKER_EQ_ACTIVE
+    const speaker_eq_aec_reference_t mode = speaker_eq_get_aec_reference();
+#else
+    const speaker_eq_aec_reference_t mode = SPEAKER_EQ_AEC_REFERENCE_MONO;
+#endif
+    speaker_reference_select_mono(frame_data->aec_reference_audio_samples[0],
+                                  frame_data->aec_reference_audio_samples[1],
+                                  appconfAUDIO_PIPELINE_FRAME_ADVANCE, mode);
 }
 
 
@@ -55,7 +60,7 @@ static void *audio_pipeline_input_i(void *input_app_data)
                            appconfAUDIO_PIPELINE_FRAME_ADVANCE);
 
     frame_data->vnr_pred_flag = 0;
-    mix_stereo_reference_to_mono(frame_data);
+    select_aec_reference(frame_data);
 
     return frame_data;
 }
