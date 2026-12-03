@@ -63,7 +63,10 @@ Each non-NOP request starts with a three-byte header.
 Transfer limits:
 
 - Device SPI RX/TX transfer buffers are 256 bytes.
-- Maximum framed payload is 253 bytes (`256 - 3`).
+- Maximum write payload is 253 bytes (`256 - 3`).
+- A read request's length includes the command-status byte and must be 1–255
+  bytes (`256 - 1` for the response marker). It describes the follow-up
+  response; those bytes do not need to be clocked in with the request header.
 - The host helper `control_build_spi_data()` returns `3 + payload_len` bytes
   for writes.
 - The host helper `control_build_spi_data()` returns 8 bytes for reads: the
@@ -84,8 +87,8 @@ shorter than three bytes remain malformed packets. A NOP is never dispatched to
 status.
 
 The response already staged before the NOP is clocked during that NOP transfer.
-After every NOP, the transport clears pending-read state and stages a fresh
-successful status-only frame for the next transfer. Thus, a no-pending NOP drains
+After every NOP, the transport replaces the staged reply with a fresh successful
+status-only frame for the next transfer. Thus, a no-pending NOP drains
 a write/status response, and a pending-read NOP consumes the currently clocked
 read payload exactly once rather than re-arming it. Host code uses zero-filled
 follow-up transfers to clock out data prepared after the previous command.
@@ -129,6 +132,12 @@ For servicer read commands, the response payload layout is defined by the
 servicer callback. The GPIO read callback uses byte `0` as command status and
 byte `1` as returned GPIO data.
 
+A read with a valid resource but an invalid response length stages a status-only
+frame with `CONTROL_DATA_LENGTH_ERROR` without calling the servicer. A read
+handler that returns an error stages a payload-available frame with the error
+in payload byte `0` and zeros in the remaining payload bytes. Bytes after the
+read payload are zero padding.
+
 ## Status-Only Response Frame
 
 When the SPI transport has no read payload to return, it prepares a status-only
@@ -137,7 +146,7 @@ frame:
 | Byte offset | Field |
 | --- | --- |
 | `0` | Literal response length marker `1` |
-| `1` | `control_ret_t` status returned by `device_control_request()` |
+| `1` | `control_ret_t` status from request acceptance or transport validation |
 | `2..` | Device status buffer, then zero padding |
 
 The device status buffer has `MAX_STATUS_BUFFER_LEN = 10` bytes. The GPIO
