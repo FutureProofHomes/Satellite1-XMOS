@@ -1,0 +1,4 @@
+-r ../../requirements.txt
+soundfile>=0.12,<1
+jiwer>=3,<5
+wyoming==1.12.0
