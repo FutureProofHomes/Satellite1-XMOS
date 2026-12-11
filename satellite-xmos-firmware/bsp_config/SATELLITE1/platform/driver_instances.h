@@ -22,7 +22,6 @@
 #define SPI_CLIENT_TILE_NO 0
 
 #define MICARRAY_TILE_NO   1
-#define I2S_TILE_NO        1
 #define SPEAKER_PIPELINE_TILE_NO I2S_TILE_NO 
 #define WS2812_TILE_NO     1
 
@@ -49,7 +48,6 @@
 #define LED_RING_PORT_PIN    3
 
 extern rtos_intertile_t *intertile_ctx;
-extern rtos_intertile_t *intertile_usb_audio_ctx;
 extern rtos_qspi_flash_t *qspi_flash_ctx;
 extern rtos_gpio_t *gpio_ctx_t0;
 extern rtos_gpio_t *gpio_ctx_t1;
