@@ -1,6 +1,6 @@
 query_tools_version()
 
-foreach(FFVA_AP ${FFVA_PIPELINES_INT})
+foreach(FFVA_AP IN ITEMS ${FFVA_PIPELINES_INT} raw_capture_esp)
 
     set(FFVA_INT_COMPILE_DEFINITIONS
     ${APP_COMPILE_DEFINITIONS}
@@ -16,7 +16,10 @@ foreach(FFVA_AP ${FFVA_PIPELINES_INT})
         appconfDEVICE_CTRL_SPI=1
     )
 
-    if(${FFVA_AP} STREQUAL bypass )
+    if(FFVA_AP STREQUAL raw_capture_esp)
+      set(PL_NAME raw_capture)
+      list(APPEND FFVA_INT_COMPILE_DEFINITIONS appconfESP_RAW_CAPTURE=1)
+    elseif(${FFVA_AP} STREQUAL bypass )
       set(PL_NAME fixed_delay)
       list(APPEND FFVA_INT_COMPILE_DEFINITIONS appconfPIPELINE_BYPASS=1)
     else()
@@ -31,6 +34,9 @@ foreach(FFVA_AP ${FFVA_PIPELINES_INT})
     #**********************
     set(TARGET_NAME tile0_satellite1_firmware_${FFVA_AP})
     add_executable(${TARGET_NAME} EXCLUDE_FROM_ALL)
+    if(FFVA_AP STREQUAL raw_capture_esp)
+        set_property(TARGET ${TARGET_NAME} PROPERTY SAT1_RAW_CAPTURE TRUE)
+    endif()
     target_sources(${TARGET_NAME} PUBLIC ${APP_SOURCES})
     target_include_directories(${TARGET_NAME} PUBLIC ${APP_INCLUDES})
     target_compile_definitions(${TARGET_NAME}
@@ -51,6 +57,9 @@ foreach(FFVA_AP ${FFVA_PIPELINES_INT})
 
     set(TARGET_NAME tile1_satellite1_firmware_${FFVA_AP})
     add_executable(${TARGET_NAME} EXCLUDE_FROM_ALL)
+    if(FFVA_AP STREQUAL raw_capture_esp)
+        set_property(TARGET ${TARGET_NAME} PROPERTY SAT1_RAW_CAPTURE TRUE)
+    endif()
     target_sources(${TARGET_NAME} PUBLIC ${APP_SOURCES})
     target_include_directories(${TARGET_NAME} PUBLIC ${APP_INCLUDES})
     target_compile_definitions(${TARGET_NAME}

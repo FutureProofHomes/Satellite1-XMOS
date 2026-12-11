@@ -1,0 +1,104 @@
+substitutions:
+  xmos_image: "../../build/raw-capture-podman/satellite1_firmware_raw_capture_esp.factory.bin"
+  xmos_md5: "../../build/raw-capture-podman/satellite1_firmware_raw_capture_esp.factory.md5"
+  xmos_version: "v1.0.3-dev"
+
+esphome:
+  name: satellite1-raw-capture
+  includes:
+    - bridge.h
+  on_boot:
+    priority: -100
+    then:
+      - lambda: sat1_capture::start();
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: ESP32S3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+    advanced:
+      flash_chip: generic
+    sdkconfig_options:
+      CONFIG_ESP_CONSOLE_NONE: "y"
+      CONFIG_ESP_CONSOLE_SECONDARY_NONE: "y"
+
+logger:
+  baud_rate: 0
+  hardware_uart: UART0
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/FutureProofHomes/Satellite1-ESPHome
+      ref: 85208155d0614dd4def7f81404125afc5659ec46
+    components: [fusb302b, memory_flasher, satellite1, tas2780]
+
+i2c:
+  sda: GPIO5
+  scl: GPIO6
+  frequency: 400kHz
+  scan: false
+
+spi:
+  clk_pin: GPIO12
+  mosi_pin: GPIO11
+  miso_pin: GPIO13
+  interface: SPI2
+
+fusb302b:
+  irq_pin: GPIO1
+  request_voltage: 20
+
+audio_dac:
+  - platform: tas2780
+    id: speaker_dac
+    address: 0x3F
+    activation_guard: !lambda return sat1_capture::playing();
+
+satellite1:
+  cs_pin: GPIO10
+  data_rate: 8000000
+  spi_mode: MODE3
+  xmos_rst_pin: GPIO4
+  audio_startup_check: true
+
+# The vendor flasher depends on this stack even for its embedded image.
+wifi:
+  ssid: "unused-offline-capture"
+  enable_on_boot: false
+http_request:
+ota:
+  - platform: esphome
+
+memory_flasher:
+  - platform: satellite1
+    id: xmos_flasher
+    skip_version_check: true
+    embed_flash_image:
+      image_version: ${xmos_version}
+      image_file: ${xmos_image}
+      md5_file: ${xmos_md5}
+    on_flashing_success:
+      - lambda: sat1_capture::flash_finished(true);
+    on_flashing_failed:
+      - lambda: sat1_capture::flash_finished(false);
+
+interval:
+  - interval: 25ms
+    then:
+      - if:
+          condition:
+            lambda: return sat1_capture::take_flash_request();
+          then:
+            - if:
+                condition:
+                  lambda: |-
+                    return !id(xmos_flasher).in_progress() && !id(xmos_flasher).boot_flash_pending() &&
+                           (!id(speaker_dac).is_active() || id(speaker_dac).deactivate());
+                then:
+                  - memory_flasher.write_embedded_image:
+                else:
+                  - lambda: sat1_capture::flash_finished(false);
+      - lambda: sat1_capture::update_speaker(*id(speaker_dac));

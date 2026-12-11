@@ -206,7 +206,29 @@ int audio_pipeline_output(void *output_app_data,
     (void) output_app_data;
 
 
-#if appconfI2S_ENABLED && !appconfUSB_RAW_CAPTURE
+#if appconfESP_RAW_CAPTURE && ON_TILE(I2S_TILE_NO)
+    _Static_assert(appconfI2S_AUDIO_SAMPLE_RATE == 3 * appconfAUDIO_PIPELINE_SAMPLE_RATE,
+                   "Capture requires three stereo slots per sample");
+    static uint32_t samples[appconfAUDIO_PIPELINE_FRAME_ADVANCE][6];
+    static uint16_t sequence;
+    const int32_t (*audio)[appconfAUDIO_PIPELINE_FRAME_ADVANCE] =
+        (const int32_t (*)[appconfAUDIO_PIPELINE_FRAME_ADVANCE])output_audio_frames;
+    xassert(frame_count == appconfAUDIO_PIPELINE_FRAME_ADVANCE && ch_count == 6);
+
+    for (size_t frame = 0; frame < frame_count; ++frame) {
+        samples[frame][0] = audio[2][frame];
+        samples[frame][1] = audio[3][frame];
+        samples[frame][2] = audio[4][frame];
+        samples[frame][3] = audio[5][frame];
+        /* Reserve the low bytes of the two speaker-reference words for
+         * alignment and continuity. All four microphone words are untouched. */
+        samples[frame][4] = ((uint32_t)audio[0][frame] & 0xFFFFFF00u) | 0xA0u | ((sequence >> 8) & 0x0Fu);
+        samples[frame][5] = ((uint32_t)audio[1][frame] & 0xFFFFFF00u) | (sequence & 0xFFu);
+        ++sequence;
+    }
+
+    rtos_i2s_tx(i2s_ctx, (int32_t *)samples, 3 * frame_count, portMAX_DELAY);
+#elif appconfI2S_ENABLED && !appconfUSB_RAW_CAPTURE && !appconfESP_RAW_CAPTURE
 
     xassert(frame_count == appconfAUDIO_PIPELINE_FRAME_ADVANCE);
     /* I2S expects sample channel format */

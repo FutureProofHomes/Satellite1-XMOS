@@ -1,5 +1,9 @@
 # Recording all four Satellite1 microphones over USB
 
+This page covers the development board's **XMOS USB** port. If you have the
+factory-assembled Satellite1.1 Smart Speaker with a single exposed USB-C
+port, use [the ESP32 capture bridge](esp32-mic-capture.md) instead.
+
 `satellite1_usb_firmware_raw_capture` is a development image. It records
 four mic channels and the stereo speaker feed together as **16 kHz signed
 32-bit PCM**, with no mic gain, AEC, IC, NS, or AGC. The mic samples have
@@ -21,27 +25,45 @@ and acoustic travel time; measure it from the recording before tuning AEC.
 
 ## Build and flash
 
-With the XMOS tools active and the normal build dependencies installed:
+On Debian or Ubuntu, install the build, USB DFU, and recording tools:
+
+```sh
+bash tools/install_build_dependencies.sh
+```
+
+The build requires the repository's submodules and a reachable firmware
+release tag for the default `dev` version. If you cloned from a fork without
+release tags, fetch them from the upstream repository.
+
+With the [XMOS tools and Python environment active](../README.md#building-the-firmware-locally):
 
 ```sh
 cmake -B build-capture --toolchain xmos_cmake_toolchain/xs3a.cmake
-cmake --build build-capture --target create_flash_img_satellite1_usb_firmware_raw_capture
+cmake --build build-capture --target \
+  create_flash_img_satellite1_usb_firmware_raw_capture \
+  create_upgrade_img_satellite1_usb_firmware_raw_capture
 ```
 
 Alternatively, build from the repository root with rootless Podman and the
 same builder image used by CI (`ghcr.io/xmos/xcore_builder:v3.1`, XTC 15.3.0).
-This does not require `xcc` on the host:
+This does not require `xcc` on the host. For `--userns=keep-id`, your Linux
+user needs subordinate UID and GID ranges in `/etc/subuid` and `/etc/subgid`.
 
 ```sh
 podman run --rm --userns=keep-id -v "$PWD:/ws" -w /ws \
   ghcr.io/xmos/xcore_builder:v3.1 bash -lc '
+    source tools/ci/helper_functions.sh &&
+    setup_python_env "$PWD" &&
     cmake -B build/raw-capture-podman --toolchain xmos_cmake_toolchain/xs3a.cmake &&
     cmake --build build/raw-capture-podman \
-      --target create_flash_img_satellite1_usb_firmware_raw_capture
+      --target create_flash_img_satellite1_usb_firmware_raw_capture \
+               create_upgrade_img_satellite1_usb_firmware_raw_capture
   '
 ```
 
-Use the [normal XMOS flash procedure](../README.md) with the capture image.
+Use the [normal XMOS flash procedure](../README.md): use the `.upgrade.bin`
+for USB DFU if the installed firmware supports it, or use the `.factory.bin`
+and its matching `.factory.md5` for ESPHome flashing.
 This image is not for Assist: it does not send mic audio to the ESP32. Keep
 the normal image handy to restore afterwards, and disable ESPHome's XMOS
 auto-flash if it is enabled in your configuration.

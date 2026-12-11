@@ -30,6 +30,10 @@
 #define appconfUSB_RAW_CAPTURE                  0
 #endif
 
+#ifndef appconfESP_RAW_CAPTURE
+#define appconfESP_RAW_CAPTURE                  0
+#endif
+
 #ifndef appconfAUDIO_SPK_PL_SR_FACTOR
 #define appconfAUDIO_SPK_PL_SR_FACTOR           3
 #endif
