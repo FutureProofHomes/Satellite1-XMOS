@@ -135,6 +135,9 @@ needed. A two-mic/two-reference runner needs a copy containing only channels
 1, 2, 5, and 6, in that order. Replay each variant from the beginning so
 adaptive filters get the same lead-in; send their mono output to STT.
 
+The [offline evaluation tool](../tools/audio_eval/README.md) does this for a
+labelled set of captures and compares the results with your Assist STT.
+
 USB startup may contain silence. If the firmware log reports `Raw capture:
 dropped blocks`, `Raw capture: padded packets`, or `mic rx overrun` during
 the take, repeat it before relying on sample timing.

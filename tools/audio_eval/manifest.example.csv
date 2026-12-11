@@ -1,0 +1,4 @@
+wav,start_s,end_s,situation,spoken,command,alternatives
+capture.wav,2,6,playback_only,,,
+capture.wav,7,12,speech_over_playback,Stelle den Timer auf fünfzehn Minuten,timer:15min,Stelle den Timer auf 15 Minuten
+capture.wav,18,23,speech_only,Schalte das Licht in der Küche ein,light:kitchen:on,Schalte in der Küche das Licht ein
