@@ -38,6 +38,7 @@ def test_full_benchmark_keeps_unavailable_metrics_empty(tmp_path):
     with (output / "segments.csv").open() as stream:
         row, = csv.DictReader(stream)
     assert 18 < float(row["snr_est_db"]) < 22
+    assert 0 < float(row["speech_level_range_db"]) < 2
     for metric in ("snr_db", "sir_db", "si_sdr_db", "stoi", "estoi", "srmr", "drr_db",
                    "mel_distance_db", "token_nll", "wer", "cer"):
         assert row[metric] == ""
@@ -80,3 +81,49 @@ def test_reference_alignment_and_fractional_causal_delay(tmp_path, monkeypatch):
     assert measured["stoi"] > 0.99
     assert measured["estoi"] > 0.99
     assert measured["mel_distance_db"] < 0.25
+
+
+def test_speech_range_excludes_pauses_and_does_not_join_windows(monkeypatch):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("scipy")
+    pytest.importorskip("soundfile")
+    monkeypatch.syspath_prepend(str(TOOLS))
+    from metrics import speech_level_range
+
+    block = np.tile([1.0, -1.0], 800)
+    window = np.concatenate([np.zeros(16000), np.tile(block * 0.02, 10),
+                             np.tile(block * 0.2, 10)])
+    assert speech_level_range([window], 0.001**2) == pytest.approx(20)
+    assert speech_level_range([block[:800]] * 20, 0) is None
+
+
+def test_hardware_range_rejects_distortion_and_clipping(tmp_path):
+    np = pytest.importorskip("numpy")
+    sf = pytest.importorskip("soundfile")
+    pytest.importorskip("scipy")
+    pytest.importorskip("jiwer")
+    rate = 16000
+    rng = np.random.default_rng(42)
+    noise = rng.normal(0, 0.0001, rate)
+    phase = 2 * np.pi * 1000.27 * np.arange(rate // 2) / rate
+    tone = np.sin(phase)
+    tones = np.concatenate([0.1 * tone, 0.5 * tone,
+                            0.7 * tone + 0.08 * np.sin(3 * phase), 1.4 * tone])
+    sf.write(tmp_path / "noise.wav", noise, rate, subtype="PCM_32")
+    sf.write(tmp_path / "tones.wav", tones, rate, subtype="PCM_32")
+    steps = tmp_path / "steps.csv"
+    steps.write_text("start_s,end_s,input_db_spl\n0,.5,70\n.5,1,80\n1,1.5,85\n1.5,2,90\n")
+    output = tmp_path / "hardware"
+    subprocess.run([sys.executable, TOOLS / "hardware_range.py",
+                    "--noise", tmp_path / "noise.wav", "--tones", tmp_path / "tones.wav",
+                    "--steps", steps, "--gain-label", "synthetic 1x", "--out", output], check=True)
+    result = json.loads((output / "summary.json").read_text())
+    assert result["status"] == "bracketed"
+    assert result["max_passing_input_db_spl"] == 80
+    assert result["next_failing_input_db_spl"] == 85
+    assert result["dynamic_range_db"] == pytest.approx(71, abs=0.2)
+    with (output / "steps.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert [row["passed"] for row in rows] == ["True", "True", "False", "False"]
+    assert [row["clipped"] for row in rows] == ["False", "False", "False", "True"]
+    assert float(rows[1]["fitted_tone_hz"]) == pytest.approx(1000.27, abs=0.01)

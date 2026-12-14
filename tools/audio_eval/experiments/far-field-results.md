@@ -185,6 +185,69 @@ one-to-two-word advantage needs independent validation. The pooled primary
 comparison and all 18 per-take rows are in
 `build/recordings/benchmark-develop-final/`.
 
+## Follow-up: four-microphone beamforming at unity gain
+
+Replayed all nine original WAVs through the pinned `develop` two-microphone
+and four-microphone beamforming pipelines with the same 1× input gain.
+The two-mic native STT PCM hashes matched those from iteration 4 on all nine
+takes. Both variants reached −26 dBFS active speech level in the matched run.
+
+| Metric | Two microphones, 1× | Beamforming, 1× |
+|---|---:|---:|
+| WER, native | 11.72% (17/145) | 16.55% (24/145) |
+| CER, native | 7.22% | 10.41% |
+| WER, matched | 10.34% (15/145) | 17.24% (25/145) |
+| CER, matched | 6.63% | 10.65% |
+| Median SNR estimate | 20.68 dB | 25.10 dB |
+| Median SRMR | 3.20 | 3.09 |
+| Median active speech, native | −9.74 dBFS | −10.96 dBFS |
+| Median peak, native | −1.14 dBFS | −1.37 dBFS |
+| PCM32 output rail samples | 0 | 0 |
+
+Beamforming had more word errors on seven takes and fewer on two, at both
+levels. It helped on `02` (open balcony door) and `06` (speaking toward the
+ceiling). Direct four-metre take `05` remained at zero errors with the two-mic
+pipeline and three with beamforming even after level matching. Its estimated
+SNR was actually lower with beamforming (23.04 vs 25.47 dB) despite the higher
+median over all takes. The comparison is between complete pipelines: the
+four-mic build also gives its interference canceller beam signals instead of
+raw microphones. It does not isolate a defect in the steering filters.
+
+Run files: `build/recordings/benchmark-unity-beam-native/` and
+`build/recordings/benchmark-unity-beam-matched/`. Reproduce with
+`--variants develop-unity develop-beamforming-unity`, and add
+`--match-dbfs -26` for the matched run.
+
+### Local Parakeet on the exact same STT inputs
+
+Parakeet TDT 0.6B v3 INT8 via sherpa-onnx rescored the 36 existing PCM16 clips.
+Each clip's PCM SHA-256 was verified against the Whisper run. The same
+reference normalization and pooled error counting were used.
+
+| Metric | Two microphones, 1× | Beamforming, 1× |
+|---|---:|---:|
+| WER, native | 42.76% (62/145) | 44.83% (65/145) |
+| CER, native | 26.63% | 32.07% |
+| WER, matched | 44.14% (64/145) | 44.83% (65/145) |
+| CER, matched | 28.05% | 33.49% |
+
+On the direct four-metre take `05`, the two-mic path made six errors versus
+nine with beamforming at native level, and ten versus eleven at matched
+level. Beamforming helped only on `08` in both Parakeet runs. Both engines
+favoured two mics overall. Parakeet produced substantially more errors than
+Whisper on these exact German inputs; the matched Parakeet WER difference
+between pipelines was only one word. Outputs and model hashes are in
+`build/recordings/benchmark-unity-beam-parakeet/`.
+
+### Speech level range
+
+On the nine original takes, median active-speech level range was **15.3 dB**
+for raw East, **15.1 dB** for the 1× two-mic pipeline and **17.9 dB** for the
+1× beamforming pipeline. This describes level variation within speech,
+separately from peak, noise floor and recognition scores. Per-take data are
+in `build/recordings/benchmark-speech-range/`. Fixed-gain hardware dynamic
+range remains unmeasured; the speech recordings are not stepped-tone tests.
+
 ## Stopping point and next measurement
 
 For `develop`, the strongest actionable result is to remove fixed input

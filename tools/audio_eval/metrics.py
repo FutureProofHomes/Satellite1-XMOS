@@ -10,7 +10,7 @@ BAND_FIELDS = tuple(f"band_{low}_{high}_relative_db" for low, high in BANDS)
 SIGNAL_FIELDS = (
     "snr_est_db", "snr_db", "sir_db", "si_sdr_db", "stoi", "estoi", "srmr",
     "drr_db", "mel_distance_db", "active_dbfs", "noise_dbfs", "peak_dbfs",
-    "clipping_rate", "frequency_response_error_db", *BAND_FIELDS,
+    "clipping_rate", "speech_level_range_db", "frequency_response_error_db", *BAND_FIELDS,
 )
 
 
@@ -26,13 +26,35 @@ def ratio_db(numerator, denominator):
     return db_power(numerator / denominator) if denominator > 0 else None
 
 
-def active_level(samples):
-    """90th percentile of 100 ms RMS using only complete blocks."""
+def block_powers(samples):
+    """Mean-square level of each complete 100 ms block."""
     block_size = RATE // 10
     blocks = samples[:len(samples) // block_size * block_size].reshape(-1, block_size)
-    if not len(blocks):
-        return power(samples)
-    return float(np.percentile(np.mean(blocks**2, axis=1), 90))
+    return np.mean(blocks**2, axis=1)
+
+
+def active_level(samples):
+    """90th percentile of 100 ms RMS using only complete blocks."""
+    levels = block_powers(samples)
+    return float(np.percentile(levels, 90)) if len(levels) else power(samples)
+
+
+def speech_level_range(windows, noise_power):
+    """P95 minus P10 of speech-block RMS levels in dBFS."""
+    blocks = [block_powers(window) for window in windows]
+    if not blocks:
+        return None
+    levels = np.concatenate(blocks)
+    if len(levels) < 10:
+        return None
+    # An annotated utterance can contain pauses. Screen out quiet blocks
+    # relative to the utterance and, when available, the measured background.
+    gate = max(np.percentile(levels, 90) * 10**(-25 / 10), noise_power * 10**(6 / 10))
+    active = levels[(levels >= gate) & (levels > 0)]
+    if len(active) < 10:
+        return None
+    low, high = np.percentile(10 * np.log10(active), [10, 95])
+    return float(high - low)
 
 
 def align(reference, output, output_delay):
@@ -62,16 +84,19 @@ def mel_distance(reference, output):
                                   10 * np.log10(np.maximum(estimate, floor)))**2)))
 
 
-def measure(samples, active, background, references, enable_srmr):
+def measure(samples, active, background, references, enable_srmr, *, speech_windows=None):
     results = dict.fromkeys(SIGNAL_FIELDS)
     results.update(active_dbfs=db_power(active_level(active)), peak_dbfs=db_power(
         float(np.max(np.abs(samples)))**2),
         clipping_rate=float(np.mean((samples <= -1) | (samples >= 1 - 2**-31))))
+    noise_power = 0
     if len(background):
         noise_power = power(background - np.mean(background))
         active_power = power(active - np.mean(active))
         results["noise_dbfs"] = db_power(noise_power)
         results["snr_est_db"] = ratio_db(active_power - noise_power, noise_power)
+    results["speech_level_range_db"] = speech_level_range(
+        (active,) if speech_windows is None else speech_windows, noise_power)
 
     if len(active) >= 512 and power(active) > 0:
         freq, psd = signal.welch(active, RATE, nperseg=512)

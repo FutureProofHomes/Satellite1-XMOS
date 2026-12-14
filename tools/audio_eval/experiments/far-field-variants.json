@@ -17,6 +17,7 @@
     "adec-alt": {"runner": "build/audio-eval/adec_alt_arch_replay", "stage": "agc"},
     "develop-baseline": {"runner": "build/audio-eval-array/develop_fixed_delay_replay", "stage": "agc"},
     "develop-unity": {"runner": "build/audio-eval-array/develop_fixed_delay_replay", "stage": "agc-unity"},
+    "develop-beamforming-unity": {"runner": "build/audio-eval-array/fixed_delay_4mic_bf_replay", "stage": "agc-unity"},
     "develop-gain-2x": {"runner": "build/audio-eval-array/develop_fixed_delay_replay", "stage": "agc-2x"},
     "develop-gain-4x": {"runner": "build/audio-eval-array/develop_fixed_delay_replay", "stage": "agc-4x"},
     "develop-pair-selection": {"runner": "build/audio-eval-array/fixed_delay_4mic_replay", "stage": "agc"},

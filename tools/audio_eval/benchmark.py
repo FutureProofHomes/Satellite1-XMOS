@@ -165,7 +165,8 @@ def benchmark_take(args, measurement_root, variants, item):
             if start != 0 or end != len(capture):
                 segment_refs = {key: value for key, value in refs.items() if key in {
                     "rir", "direct_samples", "frequency_response"}}
-            metrics = measure(part, speech, windowed(clipped, noise), segment_refs, args.srmr)
+            metrics = measure(part, speech, windowed(clipped, noise), segment_refs, args.srmr,
+                              speech_windows=(clipped[a:b] for a, b in speech_windows))
             stt_gain = 1.0
             level = active_level(speech)
             if args.match_dbfs is not None and level:
@@ -223,11 +224,12 @@ def report(path, summary, baseline_name):
     def value(number, scale=1):
         return "N/A" if number is None else f"{scale * number:.2f}"
 
-    lines = ["| Variant | WER % | CER % | SNR est. dB | SRMR | Speech dBFS | Peak dBFS | Clipped % |",
-             "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    lines = ["| Variant | WER % | CER % | SNR est. dB | SRMR | Speech dBFS | Speech range dB | Peak dBFS | Clipped % |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for row in summary:
         lines.append("| " + " | ".join([row["variant"], value(row["wer"], 100), value(row["cer"], 100),
-                     *[value(row[key]) for key in ("snr_est_db", "srmr", "active_dbfs", "peak_dbfs")],
+                     *[value(row[key]) for key in ("snr_est_db", "srmr", "active_dbfs",
+                                                   "speech_level_range_db", "peak_dbfs")],
                      value(row["clipping_rate"], 100)]) + " |")
     scored = [row for row in summary if row["wer"] is not None]
     if baseline_name and scored:
@@ -237,7 +239,7 @@ def report(path, summary, baseline_name):
         lines += ["", f"Current: `{current['variant']}`. Best in this run: `{best['variant']}`.", "",
                   "| Metric | Baseline | Current Iteration | Best Variant | Improvement (best − baseline) |",
                   "|---|---:|---:|---:|---:|"]
-        for key in ("wer", "cer", "snr_est_db", "active_dbfs", "peak_dbfs", "clipping_rate",
+        for key in ("wer", "cer", "snr_est_db", "active_dbfs", "speech_level_range_db", "peak_dbfs", "clipping_rate",
                     *OPTIONAL_METRICS):
             scale = 100 if key in {"wer", "cer", "clipping_rate"} else 1
             delta = best[key] - baseline[key] if best[key] is not None and baseline[key] is not None else None

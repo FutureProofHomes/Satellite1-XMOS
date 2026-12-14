@@ -96,7 +96,9 @@ not Wake Word/Assist command success or an Alexa comparison.
 | DRR | N/A | Requires a measured impulse response with an identified direct arrival window. |
 | Mel-spectral distance | N/A | RMS-matched, frame-aligned log-mel RMSE, 40 bands, 25 ms windows, 10 ms advance, 60 dB floor relative to reference maximum. Requires a clean aligned reference. |
 | Active speech level | Available | 90th percentile RMS of complete 100 ms blocks in the labelled speech window; a reproducible proxy for active level, not ITU P.56. |
+| Active-speech level range | Available | `speech_level_range_db`: P95 minus P10 of 100 ms block RMS in dBFS. Blocks are taken separately within each labelled speech window, without bridging gaps. To screen out pauses, keep blocks within 25 dB of the P90 level and at least 6 dB above the measured background when one is available. Fewer than ten eligible blocks gives N/A. A larger range is not inherently better for STT. |
 | Peak / clipping | Available | Absolute peak and fraction of samples at either PCM32 rail. A low rate does not exclude analog distortion or earlier clipping masked by a later stage. |
+| Hardware dynamic range | N/A for the speech captures | Output noise floor to the highest passing calibrated tone step at fixed gain. See the separate procedure below. |
 | Frequency response | N/A for a calibrated response | Report Welch speech band power relative to total 80–7600 Hz as a **spectral diagnostic**. Speech alone cannot measure the acoustic transfer function. |
 
 Annotate quiet windows away from file-start spikes or speech tails. The supplied
@@ -116,6 +118,46 @@ nonlinear stages. For DRR, supply mono `rir` plus `[start, end)` `direct_samples
 at 16 kHz. For a calibrated response, supply calibrated
 `frequency_response` rows `[Hz, measured_dB, target_dB]`; the tool reports RMS
 error over 250–4000 Hz. Paths are relative to the measurements JSON.
+
+## Measure fixed-gain hardware dynamic range
+
+1. Select the input channel and keep its gain, microphone, geometry and
+   capture settings fixed. Use raw PCM or a fixed-gain path; disable AGC, NS
+   and other adaptive processing. Record a quiet PCM WAV of at least one
+   second. The measured floor includes any acoustic background present.
+2. Record a stepped sine (by default 1 kHz) from a source clean at the
+   requested SPLs. Keep source and device positions fixed, calibrate SPL
+   at the device position, and increase the level until at least one step
+   above the clean steps clips or fails the distortion threshold. Label at
+   least 250 ms of the settled portion of each step, excluding transitions:
+
+   ```csv
+   start_s,end_s,input_db_spl
+   0.25,0.75,70
+   1.25,1.75,80
+   2.25,2.75,90
+   ```
+
+3. Use the same channel and PCM format (16, 24 or 32 bit at 16 kHz) in both
+   WAVs. Run one measurement per hardware channel and gain setting:
+
+   ```sh
+   python tools/audio_eval/hardware_range.py \
+     --noise quiet.wav --tones stepped.wav --steps levels.csv \
+     --channel 1 --gain-label 'Satellite1 East, 1×, raw microphone' \
+     --out build/hardware-range-east
+   ```
+
+The tool fits the tone fundamental near the expected frequency and measures
+THD+N as residual RMS relative to the fundamental. A step must avoid digital
+clipping and stay at or below −40 dB THD+N (1% by default, configurable).
+`steps.csv` records the readings and decisions. `summary.json` reports the
+quiet RMS, highest passing tone RMS and their difference in dB. It labels the
+result **lower_bound** if the highest tested level still passes, or
+**no_passing_step** with a null range if no step passes.
+`run.json` fingerprints the captures, step labels and tool settings. This
+measurement is specific to the source, frequency, ambient noise, and fixed
+gain used. The lid sweep for phase/frequency response is a separate test.
 
 ## Deployment constraints
 
