@@ -1,48 +1,29 @@
-// Host replay of Satellite1 fixed_delay (zero static delay). The firmware's
-// frame processor and XMOS libraries do the DSP; no USB/RTOS timing model.
+// Host replay of the audio DSP stages, without USB/RTOS scheduling.
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
-#include "aec_api.h"
-#include "agc_api.h"
-#include "ic_api.h"
+#include "frontend.h"
 #include "ns_api.h"
 
-#define AEC_MAX_Y_CHANNELS 2
-#define AEC_MAX_X_CHANNELS 2
-#define AEC_MAIN_FILTER_PHASES 10
-#define AEC_SHADOW_FILTER_PHASES 5
-#include "aec_memory_pool.h"
-
-void aec_process_frame_1thread(aec_state_t *, aec_state_t *,
-                               int32_t (*)[AEC_FRAME_ADVANCE], int32_t (*)[AEC_FRAME_ADVANCE],
-                               const int32_t (*)[AEC_FRAME_ADVANCE], const int32_t (*)[AEC_FRAME_ADVANCE]);
-
-static aec_state_t main_filter, shadow_filter;
-static aec_shared_state_t shared;
-static aec_memory_pool_t DWORD_ALIGNED main_pool;
-static aec_shadow_filt_memory_pool_t DWORD_ALIGNED shadow_pool;
 static ic_state_t DWORD_ALIGNED ic;
 static ns_state_t DWORD_ALIGNED ns;
 static agc_state_t DWORD_ALIGNED agc;
 
-enum stage { AFTER_AEC, AFTER_NS, AFTER_AGC };
+enum stage { AFTER_AEC, AFTER_IC, AFTER_NS, AFTER_AGC };
 
 static void process_frame(enum stage stage, int32_t mic[2][AEC_FRAME_ADVANCE],
                           int32_t ref[2][AEC_FRAME_ADVANCE], int32_t output[AEC_FRAME_ADVANCE])
 {
-    int32_t DWORD_ALIGNED echo[2][AEC_FRAME_ADVANCE];
-    aec_process_frame_1thread(&main_filter, &shadow_filter, echo, NULL, mic, ref);
+    replay_inputs_t DWORD_ALIGNED echo;
+    agc_meta_data_t md = {0};
+    frontend_process(mic, ref, echo, &md, &ic);
     if (stage == AFTER_AEC) {
         // ic_filter delays its first input in place.
         memcpy(output, echo[0], sizeof(echo[0]));
         return;
     }
 
-    agc_meta_data_t md = {0};
-    md.aec_ref_power = aec_calc_max_input_energy(ref, AEC_MAX_X_CHANNELS);
-    md.aec_corr_factor = aec_calc_corr_factor(&main_filter, 0);
     int32_t DWORD_ALIGNED clean[AEC_FRAME_ADVANCE];
     ic_filter(&ic, echo[0], echo[1], clean);
     float_s32_t input_vnr, output_vnr;
@@ -50,6 +31,10 @@ static void process_frame(enum stage stage, int32_t mic[2][AEC_FRAME_ADVANCE],
     md.vnr_flag = float_s32_gt(output_vnr, f32_to_float_s32(0.5));
     ic_adapt(&ic, input_vnr);
 
+    if (stage == AFTER_IC) {
+        memcpy(output, clean, sizeof(clean));
+        return;
+    }
     if (stage == AFTER_NS) {
         ns_process_frame(&ns, output, clean);
         return;
@@ -61,21 +46,22 @@ static void process_frame(enum stage stage, int32_t mic[2][AEC_FRAME_ADVANCE],
 
 int main(int argc, char **argv)
 {
-    if (argc != 3 || (strcmp(argv[1], "aec") && strcmp(argv[1], "ns") && strcmp(argv[1], "agc"))) {
-        fprintf(stderr, "Usage: fixed_delay_replay aec|ns|agc output.s32 < capture.6ch.s32\n");
+    if (argc != 3 || (strcmp(argv[1], "aec") && strcmp(argv[1], "ic") &&
+                      strcmp(argv[1], "ns") && strcmp(argv[1], "agc"))) {
+        fprintf(stderr, "Usage: %s aec|ic|ns|agc output.s32 < capture.6ch.s32\n", argv[0]);
         return 2;
     }
     enum stage stage = AFTER_AGC;
     if (!strcmp(argv[1], "aec")) stage = AFTER_AEC;
+    if (!strcmp(argv[1], "ic")) stage = AFTER_IC;
     if (!strcmp(argv[1], "ns")) stage = AFTER_NS;
     FILE *out = fopen(argv[2], "wb");
     if (!out) {
         perror(argv[2]);
         return 1;
     }
-    aec_init(&main_filter, &shadow_filter, &shared, (uint8_t *)&main_pool, (uint8_t *)&shadow_pool,
-             AEC_MAX_Y_CHANNELS, AEC_MAX_X_CHANNELS, AEC_MAIN_FILTER_PHASES, AEC_SHADOW_FILTER_PHASES);
     ic_init(&ic);
+    frontend_init(&ic);
     ns_init(&ns);
     agc_init(&agc, &AGC_PROFILE_ASR);
 

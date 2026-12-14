@@ -21,7 +21,7 @@ python3 -m venv build/audio-eval-venv
 . build/audio-eval-venv/bin/activate
 python -m pip install -r tools/audio_eval/requirements.txt
 cmake -S tools/audio_eval -B build/audio-eval -DCMAKE_BUILD_TYPE=Release
-cmake --build build/audio-eval --target fixed_delay_replay -j4
+cmake --build build/audio-eval -j4
 ```
 
 Keep the venv active during the build for `xcore-opt` (XMOS VNR model conversion).
@@ -52,9 +52,17 @@ leaves recognition scores blank.
 Each take is processed from sample zero with fresh adaptive state, then cut
 at the same annotations. `raw` is mic East; `baseline` is the full chain.
 `--candidate-stage ns` compares against the signal just before AGC;
-`aec` gives mic East immediately after echo cancellation. To compare a changed
-DSP build, keep the baseline binary and pass `--candidate /path/to/new/replay`
-(default stage `agc`). The executable contract is `RUNNER STAGE OUTPUT.s32`,
+`ic` gives the signal after interference cancellation, and `aec` gives mic
+East immediately after echo cancellation. To compare a full pipeline, pass
+`--candidate build/audio-eval/adec_replay`, `adec_alt_arch_replay` or
+`referenceless_replay` (default stage `agc`). The ADEC runners compile the
+firmware's delay-estimation and AEC frame code, including reference-dependent
+IC bypass in the alternate architecture. `referenceless` is the IC/NS/AGC
+design without AEC. The `bypass` and `empty` firmware variants correspond to
+the raw East microphone on processed channel 0.
+
+To compare a changed DSP build, keep the baseline binary and pass
+`--candidate /path/to/new/replay`. The executable contract is `RUNNER STAGE OUTPUT.s32`,
 with interleaved six-channel S32_LE on stdin and one S32_LE mono sample in
 the output file per input sample. A four-mic candidate can use all six lanes.
 

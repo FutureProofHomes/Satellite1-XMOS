@@ -219,7 +219,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new directory for this run")
     parser.add_argument("--baseline", type=Path, default=Path("build/audio-eval/fixed_delay_replay"))
     parser.add_argument("--candidate", type=Path, help="alternative compatible replay executable")
-    parser.add_argument("--candidate-stage", choices=["aec", "ns", "agc"])
+    parser.add_argument("--candidate-stage", choices=["aec", "ic", "ns", "agc"])
     backend = parser.add_mutually_exclusive_group()
     backend.add_argument("--wyoming", help="Assist's Wyoming STT URI, e.g. tcp://localhost:10300")
     backend.add_argument("--stt-exec", type=Path, help="program taking one WAV path, printing only transcript")

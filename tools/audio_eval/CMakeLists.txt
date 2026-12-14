@@ -3,7 +3,7 @@ project(satellite_audio_replay LANGUAGES C CXX)
 
 set(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 set(VOICE "${ROOT}/modules/voice")
-set(FIXED_DELAY "${ROOT}/satellite-xmos-firmware/audio_pipelines/reference/fixed_delay")
+set(REFERENCE "${ROOT}/satellite-xmos-firmware/audio_pipelines/reference")
 add_compile_definitions(X86_BUILD=1)
 add_subdirectory("${ROOT}/modules/core/modules/xcore_math" xcore_math)
 add_subdirectory("${VOICE}/modules" voice)
@@ -11,6 +11,33 @@ add_subdirectory("${VOICE}/modules" voice)
 # with xmos-ai-tools 1.3.1 (ill-formed assignment on current GCC).
 target_compile_features(fwk_voice_module_lib_vnr_inference PRIVATE cxx_std_20)
 target_compile_definitions(fwk_voice_module_lib_vnr_inference PRIVATE FLATBUFFERS_USE_STD_SPAN)
-add_executable(fixed_delay_replay replay.c "${FIXED_DELAY}/aec/aec_process_frame_1thread.c")
+function(add_replay pipeline frontend)
+    set(target "${pipeline}_replay")
+    add_executable("${target}" replay.c "${frontend}")
+    target_link_libraries("${target}" PRIVATE fwk_voice::ic fwk_voice::ns fwk_voice::agc m)
+endfunction()
+
+add_replay(fixed_delay fixed_delay.c)
+target_sources(fixed_delay_replay PRIVATE "${REFERENCE}/fixed_delay/aec/aec_process_frame_1thread.c")
 target_include_directories(fixed_delay_replay PRIVATE "${VOICE}/examples/bare-metal/shared_src/aec")
-target_link_libraries(fixed_delay_replay PRIVATE fwk_voice::aec fwk_voice::ic fwk_voice::ns fwk_voice::agc m)
+
+foreach(variant IN ITEMS adec adec_alt_arch)
+    set(directory "${REFERENCE}/${variant}")
+    set(target "${variant}_replay")
+    add_replay("${variant}" adec.c)
+    target_sources("${target}" PRIVATE
+        "${directory}/stage1/stage_1.c"
+        "${directory}/stage1/delay_buffer.c"
+        "${directory}/aec/aec_process_frame_1thread.c"
+    )
+    target_include_directories("${target}" PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/host"
+        "${directory}" "${directory}/aec" "${directory}/stage1"
+    )
+    target_compile_definitions("${target}" PRIVATE
+        REPLAY_ALT_ARCH=$<STREQUAL:${variant},adec_alt_arch>
+    )
+    target_link_libraries("${target}" PRIVATE fwk_voice::adec)
+endforeach()
+
+add_replay(referenceless referenceless.c)
