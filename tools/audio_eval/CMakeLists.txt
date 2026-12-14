@@ -13,7 +13,7 @@ target_compile_features(fwk_voice_module_lib_vnr_inference PRIVATE cxx_std_20)
 target_compile_definitions(fwk_voice_module_lib_vnr_inference PRIVATE FLATBUFFERS_USE_STD_SPAN)
 function(add_replay pipeline frontend)
     set(target "${pipeline}_replay")
-    add_executable("${target}" replay.c "${frontend}")
+    add_executable("${target}" replay.c settings.c stage_settings.c "${frontend}")
     target_link_libraries("${target}" PRIVATE fwk_voice::ic fwk_voice::ns fwk_voice::agc m)
 endfunction()
 
@@ -41,3 +41,4 @@ foreach(variant IN ITEMS adec adec_alt_arch)
 endforeach()
 
 add_replay(referenceless referenceless.c)
+target_compile_definitions(referenceless_replay PRIVATE REPLAY_NO_AEC=1)

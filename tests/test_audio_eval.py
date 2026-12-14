@@ -2,6 +2,7 @@
 
 import asyncio
 import csv
+import json
 import subprocess
 import sys
 
@@ -12,6 +13,7 @@ from tests.conftest import PROJ_ROOT
 
 EVALUATE = PROJ_ROOT / "tools/audio_eval/evaluate.py"
 RUNNER = PROJ_ROOT / "build/audio-eval/fixed_delay_replay"
+MODULAR = PROJ_ROOT / "tools/audio_eval/modular.py"
 
 
 @pytest.mark.skipif(not RUNNER.exists(), reason="build the audio_eval host runner first")
@@ -79,3 +81,69 @@ def test_full_take_replay_and_command_changes(tmp_path):
     comparison = tmp_path / "replay.s32"
     subprocess.run([RUNNER, "agc", comparison], input=capture.tobytes(), check=True)
     np.testing.assert_array_equal(np.fromfile(comparison, dtype="<i4"), baseline)
+
+
+@pytest.mark.skipif(not RUNNER.exists(), reason="build the audio_eval host runner first")
+def test_modular_pipeline_runtime_controls(tmp_path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    sf = pytest.importorskip("soundfile")
+    pytest.importorskip("scipy")
+    monkeypatch.syspath_prepend(str(MODULAR.parent))
+    from evaluate import render
+    from modular import render_pipeline, resolve_pipeline
+
+    # Nonzero playback references and a partial final frame.
+    rng = np.random.default_rng(42)
+    capture = rng.integers(-2**22, 2**22, size=(16003, 6), dtype=np.int32)
+    capture[:, 0] += np.roll(capture[:, 4], 20)
+    root = RUNNER.parent
+    baseline = render(RUNNER, "agc", capture, tmp_path)
+    np.testing.assert_array_equal(render_pipeline(capture, resolve_pipeline({}, root), tmp_path), baseline)
+
+    off = dict(aec=False, ic=False, ns=False, agc=False, filter=False)
+    pipeline = resolve_pipeline(off, root)
+    np.testing.assert_array_equal(render_pipeline(capture, pipeline, tmp_path), capture[:, 0])
+    fixed = {**off, "agc": {"mode": "fixed", "gain": 2, "soft_clipping": False}}
+    gained = render_pipeline(capture, resolve_pipeline(fixed, root), tmp_path)
+    np.testing.assert_allclose(gained, capture[:, 0] * 2, atol=4, rtol=0)
+
+    aec_only = {**off, "aec": {"main_phases": 4, "shadow_phases": 2, "adaptation": 1, "force_mu": 0.25}}
+    echoed = render_pipeline(capture, resolve_pipeline(aec_only, root), tmp_path)
+    assert len(echoed) == len(capture) and np.any(echoed != capture[:, 0])
+    no_adaptation = {**off, "aec": {**aec_only["aec"], "adaptation": 2}}
+    frozen = render_pipeline(capture, resolve_pipeline(no_adaptation, root), tmp_path)
+    assert np.any(frozen != echoed)
+
+    ns = {**off, "ns": {"alpha_d": 0.75, "alpha_s": 0.6, "alpha_p": 0.2, "reset_period": 1200}}
+    noise_reduced = render_pipeline(capture, resolve_pipeline(ns, root), tmp_path)
+    assert np.any(noise_reduced != capture[:, 0])
+    ns_default = render_pipeline(capture, resolve_pipeline({**off, "ns": True}, root), tmp_path)
+    assert np.any(ns_default != noise_reduced)
+
+    ic = {**off, "ic": {"vnr": False, "adapt": False}}
+    assert np.any(render_pipeline(capture, resolve_pipeline(ic, root), tmp_path) != capture[:, 0])
+
+    routed = {**off, "input": {"microphones": [[[2, 1, 1]], [[3, 1, 0]]]}}
+    mixed = render_pipeline(capture, resolve_pipeline(routed, root), tmp_path)
+    np.testing.assert_array_equal(mixed, np.r_[0, capture[:-1, 2]])
+    beam = {**off, "input": {"beamforming": {"azimuth_deg": 45, "radius_mm": 32.08}}}
+    filtered = {**beam, "filter": {"type": "highpass", "cutoff_hz": 160}}
+    beamed = render_pipeline(capture, resolve_pipeline(beam, root), tmp_path)
+    assert np.any(beamed != capture[:, 0])
+    assert np.any(render_pipeline(capture, resolve_pipeline(filtered, root), tmp_path) != beamed)
+
+    bad = resolve_pipeline({**off, "ns": {"unknown": 1}}, root)
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        render_pipeline(capture, bad, tmp_path)
+    assert error.value.returncode == 2
+    held_settings = resolve_pipeline({**off, "ns": {"enabled": False, "alpha_p": 0.5}}, root)
+    np.testing.assert_array_equal(render_pipeline(capture, held_settings, tmp_path), capture[:, 0])
+
+    source, config, output = (tmp_path / name for name in ("in.wav", "pipeline.json", "out.wav"))
+    sf.write(source, capture, 16000, subtype="PCM_32")
+    config.write_text(json.dumps(routed), encoding="utf-8")
+    subprocess.run([sys.executable, MODULAR, source, "--config", config,
+                    "--runner-root", root, "--out", output], check=True)
+    pcm, rate = sf.read(output, dtype="int32")
+    assert rate == 16000
+    np.testing.assert_array_equal(pcm, mixed)

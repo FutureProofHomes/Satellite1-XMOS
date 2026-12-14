@@ -18,6 +18,7 @@ from scipy import signal
 
 from evaluate import RATE, load_manifest, normalize, render, write_csv, wyoming_transcript
 from metrics import SIGNAL_FIELDS, active_level, db_power, measure
+from modular import delay_samples, render_pipeline, resolve_pipeline
 
 STT_FIELDS = ("word_errors", "words", "character_errors", "characters", "wer", "cer", "token_nll")
 OPTIONAL_METRICS = (
@@ -64,6 +65,10 @@ def windowed(samples, pairs):
 
 
 def route_audio(capture, variant, directory, cache):
+    if "resolved_pipeline" in variant:
+        pipeline = variant["resolved_pipeline"]
+        return render_pipeline(capture, pipeline, directory) / 2**31
+
     if "runner" in variant:
         pair = variant.get("pair")
         channels = [*pair, 2, 3, 4, 5] if pair is not None else list(range(6))
@@ -78,17 +83,10 @@ def route_audio(capture, variant, directory, cache):
         if not len(taps) or not np.isclose(np.abs(weights).sum(), 1):
             raise ValueError("mic mix absolute weights must sum to 1")
         samples = np.zeros(len(capture))
-        positions = np.arange(len(capture))
         for channel, weight, delay in taps:
             if not isinstance(channel, int) or not 0 <= channel < 4 or delay < 0:
                 raise ValueError("mic taps require index 0–3 and a causal delay")
-            if delay:
-                # Interpolate against zero initial history, including between
-                # the last history sample and the first captured sample.
-                source = np.pad(pcm[:, channel], (1, 0))
-                samples += weight * np.interp(positions + 1 - delay, np.arange(len(source)), source, left=0)
-            else:
-                samples += weight * pcm[:, channel]
+            samples += weight * delay_samples(pcm[:, channel], delay)
 
     if cutoff := variant.get("highpass_hz"):
         samples = signal.sosfilt(signal.butter(2, cutoff, "highpass", fs=RATE, output="sos"), samples)
@@ -215,7 +213,12 @@ def load_config(args, config):
         raise ValueError("variant names must use letters, digits, underscores or hyphens")
     variants = {name: all_variants[name] for name in names}
     for variant in variants.values():
-        if "runner" in variant:
+        if "pipeline" in variant:
+            if set(variant) - {"pipeline", "runner_directory"}:
+                raise ValueError("pipeline variants cannot be combined with legacy runner, taps or gain settings")
+            directory = args.runner_root / variant.get("runner_directory", "build/audio-eval")
+            variant["resolved_pipeline"] = resolve_pipeline(variant["pipeline"], directory)
+        elif "runner" in variant:
             variant["runner"] = str((args.runner_root / variant["runner"]).resolve(strict=True))
     return variants
 
@@ -299,13 +302,14 @@ def main():
                           for key, name in refs.items()
                           if key in {"clean", "speech_component", "noise_component",
                                      "interference_component", "rir"}},
-        runner_hashes={v["runner"]: sha(Path(v["runner"])) for v in variants.values() if "runner" in v},
+        runner_hashes={v["runner"]: sha(Path(v["runner"])) for v in
+                       (item.get("resolved_pipeline", item) for item in variants.values()) if "runner" in v},
         stt_exec_sha256=sha(args.stt_exec) if args.stt_exec else None,
         stt_exec=str(args.stt_exec) if args.stt_exec else None, wyoming=args.wyoming,
         language=args.language, model=args.model, match_dbfs=args.match_dbfs,
         baseline=args.baseline, split=args.split, srmr=args.srmr, packages=packages,
         tool_hashes={name: sha(Path(__file__).with_name(name))
-                     for name in ("benchmark.py", "metrics.py", "evaluate.py")},
+                     for name in ("benchmark.py", "metrics.py", "evaluate.py", "modular.py")},
     ))
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         rows = [row for group in pool.map(

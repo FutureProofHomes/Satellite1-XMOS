@@ -2,8 +2,9 @@
 
 #include "frontend.h"
 
-void frontend_init(ic_state_t *ic)
+void frontend_init(ic_state_t *ic, replay_options_t *options)
 {
+    (void)options;
     ic->ic_adaption_controller_state.adaption_controller_config.input_vnr_threshold =
         f64_to_float_s32(0.5);
     ic->ic_adaption_controller_state.adaption_controller_config.input_vnr_threshold_high =

@@ -72,11 +72,11 @@ def load_manifest(path):
     return takes, vocabulary
 
 
-def render(runner, stage, capture, directory):
+def render(runner, stage, capture, directory, options=()):
     # File output keeps any library diagnostics off the PCM stream.
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         pcm = Path(tmp) / "output.s32"
-        subprocess.run([runner, stage, pcm], input=capture.tobytes(), check=True)
+        subprocess.run([runner, stage, pcm, *options], input=capture.tobytes(), check=True)
         if pcm.stat().st_size != len(capture) * 4:
             raise ValueError(f"{runner}: expected one int32 sample per input frame")
         return np.fromfile(pcm, dtype="<i4")

@@ -1,0 +1,26 @@
+{
+  "input": {
+    "microphones": [[[0, 1, 0]], [[1, 1, 0]]],
+    "references": [[[4, 1, 0]], [[5, 1, 0]]],
+    "gain_db": 0
+  },
+  "aec": false,
+  "ic": false,
+  "ns": {
+    "enabled": true,
+    "alpha_d": 0.95,
+    "alpha_s": 0.8,
+    "alpha_p": 0.2
+  },
+  "agc": {
+    "mode": "fixed",
+    "gain": 4,
+    "soft_clipping": false
+  },
+  "filter": {
+    "enabled": true,
+    "type": "highpass",
+    "cutoff_hz": 80,
+    "order": 2
+  }
+}
