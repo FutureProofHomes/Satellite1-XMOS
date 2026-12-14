@@ -1,5 +1,8 @@
 # Compare Satellite1 recordings offline
 
+For multi-variant experiments, signal diagnostics, WER/CER, grid searches and
+per-take plus aggregate exports, see [Reproducible audio benchmark](benchmark.md).
+
 Start with an unmodified [six-channel raw capture](../../docs/raw-mic-capture.md).
 The baseline models the `fixed_delay` ASR output (channel 0 to the ESP32):
 mic East/West, stereo reference, zero added delay, 240-sample blocks, 10/5

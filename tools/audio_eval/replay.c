@@ -10,7 +10,7 @@ static ic_state_t DWORD_ALIGNED ic;
 static ns_state_t DWORD_ALIGNED ns;
 static agc_state_t DWORD_ALIGNED agc;
 
-enum stage { AFTER_AEC, AFTER_IC, AFTER_NS, AFTER_AGC };
+enum stage { AFTER_AEC, AFTER_IC, AFTER_NS, AFTER_AGC, NS_WITHOUT_IC };
 
 static void process_frame(enum stage stage, int32_t mic[2][AEC_FRAME_ADVANCE],
                           int32_t ref[2][AEC_FRAME_ADVANCE], int32_t output[AEC_FRAME_ADVANCE])
@@ -21,6 +21,10 @@ static void process_frame(enum stage stage, int32_t mic[2][AEC_FRAME_ADVANCE],
     if (stage == AFTER_AEC) {
         // ic_filter delays its first input in place.
         memcpy(output, echo[0], sizeof(echo[0]));
+        return;
+    }
+    if (stage == NS_WITHOUT_IC) {
+        ns_process_frame(&ns, output, echo[0]);
         return;
     }
 
@@ -47,14 +51,16 @@ static void process_frame(enum stage stage, int32_t mic[2][AEC_FRAME_ADVANCE],
 int main(int argc, char **argv)
 {
     if (argc != 3 || (strcmp(argv[1], "aec") && strcmp(argv[1], "ic") &&
-                      strcmp(argv[1], "ns") && strcmp(argv[1], "agc"))) {
-        fprintf(stderr, "Usage: %s aec|ic|ns|agc output.s32 < capture.6ch.s32\n", argv[0]);
+                      strcmp(argv[1], "ns") && strcmp(argv[1], "agc") &&
+                      strcmp(argv[1], "ns-only"))) {
+        fprintf(stderr, "Usage: %s aec|ic|ns|agc|ns-only output.s32 < capture.6ch.s32\n", argv[0]);
         return 2;
     }
     enum stage stage = AFTER_AGC;
     if (!strcmp(argv[1], "aec")) stage = AFTER_AEC;
     if (!strcmp(argv[1], "ic")) stage = AFTER_IC;
     if (!strcmp(argv[1], "ns")) stage = AFTER_NS;
+    if (!strcmp(argv[1], "ns-only")) stage = NS_WITHOUT_IC;
     FILE *out = fopen(argv[2], "wb");
     if (!out) {
         perror(argv[2]);
