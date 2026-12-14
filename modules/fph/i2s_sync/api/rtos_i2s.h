@@ -323,6 +323,17 @@ inline size_t rtos_i2s_tx_1(
     return ctx->tx_1(ctx, i2s_sample_buf, frame_count, timeout);
 }
 
+/**
+ * Returns the number of stereo frames awaiting consumption from TX1.
+ * Call only from the sole TX1 producer on the tile that owns the driver.
+ * I2S continues to drain the ring after this snapshot.
+ */
+static inline size_t rtos_i2s_tx_1_queued_frames(const rtos_i2s_t *ctx)
+{
+    const size_t written = ctx->send_buffer_1.total_written;
+    return (written - ctx->send_buffer_1.total_read) / 2;
+}
+
 
 /**@}*/
 

@@ -8,6 +8,11 @@ if(FATFS_MKIMAGE)
 endif()
 
 foreach(FFVA_AP ${FFVA_PIPELINES_INT})
+    set(SPEAKER_PIPELINE sln_voice::app::ffva::sp::passthrough)
+    if(SATELLITE1_SPEAKER_EQ AND
+       (NOT SATELLITE1_SPEAKER_EQ STREQUAL "AUTO" OR FFVA_AP STREQUAL "fixed_delay"))
+        set(SPEAKER_PIPELINE fph::ffva::speaker_eq)
+    endif()
 
     set(FFVA_INT_COMPILE_DEFINITIONS
     ${APP_COMPILE_DEFINITIONS}
@@ -46,13 +51,16 @@ foreach(FFVA_AP ${FFVA_PIPELINES_INT})
             ${APP_COMMON_LINK_LIBRARIES}
             fph::ffva::satellite1
             fph::ffva::ap::${PL_NAME}
-            sln_voice::app::ffva::sp::passthrough
+            ${SPEAKER_PIPELINE}
     )
     target_link_options(${TARGET_NAME} PRIVATE ${APP_LINK_OPTIONS})
     unset(TARGET_NAME)
 
     set(TARGET_NAME tile1_satellite1_firmware_${FFVA_AP})
     add_executable(${TARGET_NAME} EXCLUDE_FROM_ALL)
+    if(SPEAKER_PIPELINE STREQUAL "fph::ffva::speaker_eq" AND SATELLITE1_SPEAKER_EQ_PLAYOUT_PREFILL)
+        set_property(TARGET ${TARGET_NAME} PROPERTY SATELLITE1_TIMESTAMPED_CAPTURE TRUE)
+    endif()
     target_sources(${TARGET_NAME} PUBLIC ${APP_SOURCES})
     target_include_directories(${TARGET_NAME} PUBLIC ${APP_INCLUDES})
     target_compile_definitions(${TARGET_NAME}
@@ -66,7 +74,7 @@ foreach(FFVA_AP ${FFVA_PIPELINES_INT})
             ${APP_COMMON_LINK_LIBRARIES}
             fph::ffva::satellite1
             fph::ffva::ap::${PL_NAME}
-            sln_voice::app::ffva::sp::passthrough
+            ${SPEAKER_PIPELINE}
     )
     target_link_options(${TARGET_NAME} PRIVATE ${APP_LINK_OPTIONS})
     unset(TARGET_NAME)
