@@ -90,7 +90,7 @@ def test_modular_pipeline_runtime_controls(tmp_path, monkeypatch):
     pytest.importorskip("scipy")
     monkeypatch.syspath_prepend(str(MODULAR.parent))
     from evaluate import render
-    from modular import render_pipeline, resolve_pipeline
+    from modular import PipelineConfigurationError, render_pipeline, resolve_pipeline
 
     # Nonzero playback references and a partial final frame.
     rng = np.random.default_rng(42)
@@ -133,9 +133,8 @@ def test_modular_pipeline_runtime_controls(tmp_path, monkeypatch):
     assert np.any(render_pipeline(capture, resolve_pipeline(filtered, root), tmp_path) != beamed)
 
     bad = resolve_pipeline({**off, "ns": {"unknown": 1}}, root)
-    with pytest.raises(subprocess.CalledProcessError) as error:
+    with pytest.raises(PipelineConfigurationError, match="rejected"):
         render_pipeline(capture, bad, tmp_path)
-    assert error.value.returncode == 2
     held_settings = resolve_pipeline({**off, "ns": {"enabled": False, "alpha_p": 0.5}}, root)
     np.testing.assert_array_equal(render_pipeline(capture, held_settings, tmp_path), capture[:, 0])
 

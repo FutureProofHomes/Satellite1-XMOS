@@ -4,6 +4,10 @@ For multi-variant experiments, signal diagnostics, WER/CER, grid searches and
 per-take plus aggregate exports, see [Reproducible audio benchmark](benchmark.md).
 To tune or bypass DSP stages and render a WAV without STT, see
 [Configure a Satellite1 replay pipeline](modular.md).
+For resumable grid and TPE searches with held-out validation, see
+[Optimize a Satellite1 replay pipeline](optimization.md).
+For paired comparisons and correlations between acoustic and STT changes, see
+[Validate a Satellite1 replay pipeline](validation.md).
 
 Start with an unmodified [six-channel raw capture](../../docs/raw-mic-capture.md).
 The baseline models the `fixed_delay` ASR output (channel 0 to the ESP32):

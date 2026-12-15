@@ -103,28 +103,36 @@ def stt_scores(args, segment, samples, directory, clip_name, cache):
     clip = directory / clip_name
     sf.write(clip, pcm, RATE, subtype="PCM_16")
     key = hashlib.sha256(pcm.tobytes()).hexdigest()
-    text = None
+    transcripts = []
     if args.wyoming or args.stt_exec:
-        if key not in cache:
+        def decode():
             if args.wyoming:
-                cache[key] = asyncio.run(asyncio.wait_for(wyoming_transcript(args, pcm), timeout=120))
-            else:
-                cache[key] = subprocess.check_output(
-                    [args.stt_exec.resolve(), clip.resolve()], encoding="utf-8", timeout=120)
-        text = cache[key].strip()
+                return asyncio.run(asyncio.wait_for(wyoming_transcript(args, pcm), timeout=120))
+            return subprocess.check_output(
+                [args.stt_exec.resolve(), clip.resolve()], encoding="utf-8", timeout=120)
+
+        store = getattr(args, "transcript_store", None)
+        if store is not None:
+            transcripts = [store.get(key, repeat, decode).strip() for repeat in range(args.repeats)]
+        else:
+            if key not in cache:
+                cache[key] = decode()
+            transcripts = [cache[key].strip()]
     result = dict.fromkeys(STT_FIELDS)
     reference = normalize(segment.spoken)
-    if text is not None and reference:
-        hypothesis = normalize(text)
-        for alignment, unit, field in (
-            (process_words(reference, hypothesis), "word", "wer"),
-            (process_characters(reference, hypothesis), "character", "cer"),
+    if transcripts and reference:
+        hypotheses = [normalize(text) for text in transcripts]
+        references = [reference] * len(transcripts)
+        for alignment, errors, count, rate in (
+            (process_words(references, hypotheses), "word_errors", "words", "wer"),
+            (process_characters(references, hypotheses), "character_errors", "characters", "cer"),
         ):
-            result[f"{unit}_errors"] = alignment.substitutions + alignment.deletions + alignment.insertions
-            result["words" if unit == "word" else "characters"] = (
-                alignment.hits + alignment.substitutions + alignment.deletions)
-            result[field] = getattr(alignment, field)
-    return dict(transcript=text, clip=str(clip.relative_to(args.out)), pcm_sha256=key, **result)
+            result[errors] = alignment.substitutions + alignment.deletions + alignment.insertions
+            result[count] = alignment.hits + alignment.substitutions + alignment.deletions
+            result[rate] = getattr(alignment, rate)
+    return dict(transcript=transcripts[0] if transcripts else None,
+                transcript_repeats=json.dumps(transcripts, ensure_ascii=False) if len(transcripts) > 1 else None,
+                clip=str(clip.relative_to(args.out)), pcm_sha256=key, **result)
 
 
 def benchmark_take(args, measurement_root, variants, item):
@@ -172,7 +180,9 @@ def benchmark_take(args, measurement_root, variants, item):
                 stt_gain = float(min(requested, 0.99 / np.max(np.abs(part))))
             score = stt_scores(args, segment, part * stt_gain, directory,
                                f"{segment.line}-{name}.wav", transcript_cache)
-            rows.append(dict(wav=wav.name, sha256=take["sha256"], split=take["split"],
+            rows.append(dict(wav=wav.name, take_id=take.get("id", wav.name), sha256=take["sha256"],
+                             segment_id=segment.line, split=take["split"],
+                             session_id=take.get("session_id"), speaker_id=take.get("speaker_id"),
                              variant=name, start_s=start / RATE, end_s=end / RATE,
                              situation=segment.situation, reference=segment.spoken,
                              stt_gain_db=db_power(stt_gain**2), stt_active_dbfs=db_power(level * stt_gain**2),
@@ -251,6 +261,26 @@ def report(path, summary, baseline_name):
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def select_takes(args):
+    annotations = json.loads(args.measurements.read_text()) if args.measurements else {}
+    root = args.measurements.parent if args.measurements else args.manifest.parent
+    takes, _ = load_manifest(args.manifest)
+    items = []
+    for index, (wav, segments) in enumerate(takes.items(), 1):
+        key = Path(os.path.relpath(wav, args.manifest.resolve().parent)).as_posix()
+        take = {"split": "all", **annotations.get(key, {})}
+        if args.split is None or take["split"] == args.split:
+            for field in ("session_id", "speaker_id"):
+                if field in take and (not isinstance(take[field], str) or not take[field].strip()):
+                    raise ValueError(f"{key}: {field} must be a nonempty string")
+                if field in take:
+                    take[field] = take[field].strip()
+            items.append((index, (wav, segments), {**take, "id": key, "sha256": sha(wav)}))
+    if not items:
+        raise ValueError(f"{args.manifest}: no takes selected")
+    return root, items
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
@@ -271,19 +301,15 @@ def main():
     parser.add_argument("--model")
     args = parser.parse_args()
 
-    config = json.loads(args.config.read_text())
+    try:
+        run_benchmark(args, json.loads(args.config.read_text()))
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"audio benchmark failed: {error}\n")
+
+
+def run_benchmark(args, config, dataset=None):
     variants = load_config(args, config)
-    annotations = json.loads(args.measurements.read_text()) if args.measurements else {}
-    root = args.measurements.parent if args.measurements else args.manifest.parent
-    takes, _ = load_manifest(args.manifest)
-    items = []
-    for index, (wav, segments) in enumerate(takes.items(), 1):
-        key = Path(os.path.relpath(wav, args.manifest.resolve().parent)).as_posix()
-        take = {"split": "all", **annotations.get(key, {})}
-        if args.split is None or take["split"] == args.split:
-            items.append((index, (wav, segments), {**take, "sha256": sha(wav)}))
-    if not items:
-        parser.error("no takes selected")
+    root, items = dataset if dataset is not None else select_takes(args)
     args.out.mkdir(parents=True, exist_ok=False)
     packages = {}
     for name in ("numpy", "scipy", "soundfile", "jiwer", "pystoi", "srmrpy", "wyoming"):
@@ -292,7 +318,7 @@ def main():
         except PackageNotFoundError:
             packages[name] = None
     json_output(args.out / "run.json", dict(
-        variants=variants, config_sha256=sha(args.config),
+        variants=variants, config_sha256=sha(args.config) if args.config else None,
         manifest=str(args.manifest.resolve()), manifest_sha256=sha(args.manifest),
         measurements_sha256=sha(args.measurements) if args.measurements else None,
         inputs={str(wav): take for _, (wav, _), take in items},
@@ -308,6 +334,7 @@ def main():
         stt_exec=str(args.stt_exec) if args.stt_exec else None, wyoming=args.wyoming,
         language=args.language, model=args.model, match_dbfs=args.match_dbfs,
         baseline=args.baseline, split=args.split, srmr=args.srmr, packages=packages,
+        repeats=getattr(args, "repeats", 1), stt_revision=getattr(args, "stt_revision", None),
         tool_hashes={name: sha(Path(__file__).with_name(name))
                      for name in ("benchmark.py", "metrics.py", "evaluate.py", "modular.py")},
     ))
@@ -319,6 +346,7 @@ def main():
     write_csv(args.out / "summary.csv", summary)
     json_output(args.out / "distribution.json", distribution)
     report(args.out / "summary.md", summary, args.baseline)
+    return rows, summary
 
 
 if __name__ == "__main__":

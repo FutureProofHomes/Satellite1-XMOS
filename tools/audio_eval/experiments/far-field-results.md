@@ -239,6 +239,26 @@ Whisper on these exact German inputs; the matched Parakeet WER difference
 between pipelines was only one word. Outputs and model hashes are in
 `build/recordings/benchmark-unity-beam-parakeet/`.
 
+### Three-way 1× comparison with repeat Whisper decodes
+
+The [frozen far-field panel](far-field-holdout.json) was exercised on the
+same nine original takes before collecting any holdout. Two decodes per
+distinct PCM input give 290 pooled reference words.
+
+| Variant | Native WER | Level-matched WER | Median speech/pause SNR estimate |
+|---|---:|---:|---:|
+| East/West baseline | 11.38% (33/290) | 10.34% (30/290) | 20.68 dB |
+| Four-mic automatic pair selection | 13.45% (39/290) | 11.72% (34/290) | 20.94 dB |
+| Four-mic beamforming | 16.55% (48/290) | 17.24% (50/290) | 25.10 dB |
+
+Automatic pair selection produced byte-identical native STT PCM on seven
+of nine takes. On the direct four-metre take `05`, it and East/West both
+gave zero word errors; beamforming gave six across the two decodes, with
+and without level matching. Beamforming did improve the ceiling-directed
+take `06`. This is a repeated comparison on the original recordings,
+not independent far-field validation. Run files:
+`build/recordings/far-field-panel-existing-{native,matched}/`.
+
 ### Speech level range
 
 On the nine original takes, median active-speech level range was **15.3 dB**
@@ -249,6 +269,19 @@ in `build/recordings/benchmark-speech-range/`. Fixed-gain hardware dynamic
 range remains unmeasured; the speech recordings are not stepped-tone tests.
 
 ## Stopping point and next measurement
+
+The first [automated grid](quiet-room-search.json) ran all 24 configurations
+on the five tune takes with two Whisper decodes per distinct input. The
+current-branch 1× E/W host baseline remained best: **12/158 word errors
+(7.59% WER)**. The top-ranked trial used the same stages and produced
+bit-identical PCM. The best distinct candidate bypassed IC while keeping NS
+and adaptive gain (**16/158, 10.13% WER**; 19.0 ms nominal DSP delay vs
+58.5 ms). The best fixed-gain trial kept IC and NS at 40× output gain
+(**18/158, 11.39% WER**). On the direct four-metre take, the baseline had
+zero word errors in both decodes. None of the alternatives beat the baseline
+on the tuning set; this run did not use the check split or a new session.
+The [optimizer guide](../optimization.md) documents reproduction. Run files:
+`build/recordings/optuna-quiet-grid/`.
 
 For `develop`, the strongest actionable result is to remove fixed input
 pre-gain and keep later processing and the E/W pair. For the current capture

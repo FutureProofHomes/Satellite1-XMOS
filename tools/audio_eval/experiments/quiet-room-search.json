@@ -1,0 +1,24 @@
+{
+  "baseline": {
+    "input": {"gain_db": 0}
+  },
+  "base_pipeline": {
+    "input": {"gain_db": 0},
+    "ic": {"enabled": true},
+    "ns": {"enabled": true},
+    "agc": {"mode": "asr"}
+  },
+  "parameters": [
+    {"path": "ic.enabled", "choices": [true, false]},
+    {"path": "ns.enabled", "choices": [true, false]},
+    {"path": "agc.mode", "choices": ["asr", "fixed"]},
+    {
+      "path": "agc.gain",
+      "float": [32, 256],
+      "log": true,
+      "grid": [40, 63, 100, 160, 250],
+      "when": {"agc.mode": ["fixed"]}
+    }
+  ],
+  "constraints": {"max_clipping_rate": 0.001}
+}

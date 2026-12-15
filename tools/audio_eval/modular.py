@@ -17,6 +17,10 @@ AEC_MODES = {"fixed_delay", "adec", "adec_alt_arch"}
 STAGES = ("aec", "ic", "ns", "agc")
 
 
+class PipelineConfigurationError(ValueError):
+    """The host replay rejected a configuration before processing audio."""
+
+
 def object_settings(value, name):
     if not isinstance(value, dict):
         raise ValueError(f"{name}: expected an object")
@@ -144,7 +148,16 @@ def render_pipeline(capture, pipeline, directory):
         routed[:, channel] = lane(taps, mic_gain)
     for channel, taps in enumerate(pipeline["references"], 4):
         routed[:, channel] = lane(taps, 1)
-    output = render(Path(pipeline["runner"]), "agc", routed, directory, pipeline["options"])
+    try:
+        output = render(Path(pipeline["runner"]), "agc", routed, directory, pipeline["options"],
+                        capture_errors=True)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 2:
+            detail = error.stderr.decode(errors="replace").strip()
+            raise PipelineConfigurationError(f"host replay rejected the supplied stage settings: {detail}") from error
+        if error.stderr:
+            raise RuntimeError(error.stderr.decode(errors="replace").strip()) from error
+        raise
     if filt := pipeline["filter"]:
         sos = signal.butter(filt["order"], filt["cutoff_hz"], filt["type"], fs=RATE, output="sos")
         output = np.rint(signal.sosfilt(sos, output)).clip(-2**31, 2**31 - 1).astype(np.int32)
