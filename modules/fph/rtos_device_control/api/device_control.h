@@ -171,8 +171,9 @@ control_ret_t device_control_payload_transfer(device_control_t *ctx,
 
 /**
  * Must be called by the transport layer when it receives a payload and requires a
- * payload to transmit, for example, in a SPI transfer. The error status returned by the servicer
- * handling the command is updated in the first byte of the tx_buf.
+ * payload to transmit, for example, in a SPI transfer. The read payload must
+ * have room for a status byte. If a dispatched read returns an error, the
+ * reply contains that status followed by zeros.
  *
  * \param ctx         A pointer to the associated device control instance.
  * \param rx_buf      A pointer to the receive payload buffer.
@@ -180,18 +181,21 @@ control_ret_t device_control_payload_transfer(device_control_t *ctx,
  *
  *                    No more than this
  *                    number of bytes will be read from it.
- * \param tx_buf      A pointer to the transmitr payload buffer.
+ * \param tx_buf      A pointer to the transmit payload buffer.
  * \param tx_size     A pointer variable containing the size of \p tx_buf.
  *
- *                    This will be updated
- *                    to the number of bytes actually written to \p tx_buf.
+ *                    This will be updated to the number of bytes written to
+ *                    \p tx_buf. A rejected read writes zero bytes. A write
+ *                    reply contains one status byte if there is capacity.
+ *
+ * \returns           The command or validation status.
  *
  */
-void device_control_payload_transfer_bidir(device_control_t *ctx,
-                                              uint8_t *rx_buf,
-                                              const size_t rx_size,
-                                              uint8_t *tx_buf,
-                                              size_t *tx_size);
+control_ret_t device_control_payload_transfer_bidir(device_control_t *ctx,
+                                                    uint8_t *rx_buf,
+                                                    const size_t rx_size,
+                                                    uint8_t *tx_buf,
+                                                    size_t *tx_size);
 
 /**
  * This is called by servicers to wait for and receive any commands received by the transport layer

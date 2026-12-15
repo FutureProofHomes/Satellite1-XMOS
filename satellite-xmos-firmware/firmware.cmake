@@ -3,6 +3,7 @@
 #**********************
 
 file(GLOB_RECURSE APP_SOURCES   ${CMAKE_CURRENT_LIST_DIR}/src/*.c)
+list(FILTER APP_SOURCES EXCLUDE REGEX "/src/speaker_eq/")
 
 set(APP_INCLUDES
     ${CMAKE_CURRENT_LIST_DIR}/src

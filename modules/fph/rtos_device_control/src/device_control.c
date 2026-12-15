@@ -30,6 +30,7 @@ typedef struct {
     control_resid_t resid;
     control_cmd_t cmd;
     uint8_t *payload;
+    rtos_osal_queue_t *read_completion;
     uint8_t buf[];
 } cmd_to_servicer_t;
 
@@ -65,33 +66,17 @@ control_ret_t device_control_servicer_cmd_recv(device_control_servicer_t *ctx,
             ret = write_cmd_cb(c_ptr->resid, c_ptr->cmd, c_ptr->payload, c_ptr->payload_len, app_data);
         }
 
-        if (device_control_ctx->resource_table != NULL) {
+        if (c_ptr->read_completion != NULL) {
+            status = rtos_osal_queue_send(c_ptr->read_completion, &ret, 0);
+            xassert(status == RTOS_OSAL_SUCCESS);
+        } else if (device_control_ctx->resource_table != NULL) {
             status = rtos_osal_queue_send(&device_control_ctx->gateway_queue, &ret, 0); /* This should not block. As long as everything
                                                                                            is working as designed, this queue will always
                                                                                            be empty here. */
             xassert(status == RTOS_OSAL_SUCCESS);
         } else {
-            /* gateway is on another tile */
-
-            if (IS_CONTROL_CMD_READ(c_ptr->cmd)) {
-                rtos_intertile_tx_len(device_control_ctx->host_intertile, device_control_ctx->intertile_port, sizeof(ret) + c_ptr->payload_len);
-                rtos_intertile_tx_data(device_control_ctx->host_intertile, &ret, sizeof(ret));
-                rtos_intertile_tx_data(device_control_ctx->host_intertile, c_ptr->payload, c_ptr->payload_len);
-                /*
-                 * the thread that received this over the intertile channel
-                 * malloc'd this buffer, so it must be freed here.
-                 */
-                rtos_osal_free(c_ptr->payload);
-            } else {
-                rtos_intertile_tx(device_control_ctx->host_intertile, device_control_ctx->intertile_port, &ret, sizeof(ret));
-            }
-
-            /*
-             * the thread that received this over the intertile channel
-             * malloc'd this buffer, so it must be freed here.
-             * In the above case where it came from the same tile, this
-             * is still owned by the application.
-             */
+            /* The client thread transfers ownership of off-tile writes. */
+            rtos_intertile_tx(device_control_ctx->host_intertile, device_control_ctx->intertile_port, &ret, sizeof(ret));
             rtos_osal_free(c_ptr);
         }
     }
@@ -100,31 +85,62 @@ control_ret_t device_control_servicer_cmd_recv(device_control_servicer_t *ctx,
 
 static void device_control_client_thread(device_control_t *ctx)
 {
-    uint32_t msg_length;
-    cmd_to_servicer_t *c_ptr;
+    rtos_osal_queue_t read_completion;
+    /* A read length encoded in an SPI header always fits in this buffer. */
+    uint8_t read_buffer[UINT8_MAX];
+    rtos_osal_status_t status = rtos_osal_queue_create(&read_completion, "dc_read", 1, sizeof(control_ret_t));
+    xassert(status == RTOS_OSAL_SUCCESS);
 
     for (;;) {
-        msg_length = rtos_intertile_rx(ctx->host_intertile,
-                                       ctx->intertile_port,
-                                       (void **) &c_ptr,
-                                       RTOS_OSAL_WAIT_FOREVER);
+        rtos_intertile_t *link = ctx->host_intertile;
+        size_t msg_length = rtos_intertile_rx_len(link, ctx->intertile_port, RTOS_OSAL_WAIT_FOREVER);
+        if (msg_length == 0) {
+            continue;
+        }
 
-        c_ptr->dev_ctrl_ctx = ctx;
+        cmd_to_servicer_t command;
+        xassert(msg_length >= sizeof(command));
+        rtos_intertile_rx_data(link, &command, sizeof(command));
+        command.dev_ctrl_ctx = ctx;
 
-        if (msg_length != 0) {
+        if (IS_CONTROL_CMD_READ(command.cmd)) {
+            size_t payload_len = command.payload_len;
+            xassert(msg_length == sizeof(command));
+            xassert(payload_len > 0);
 
-            if (IS_CONTROL_CMD_READ(c_ptr->cmd)) {
-                xassert(msg_length == sizeof(cmd_to_servicer_t));
-                xassert(c_ptr->payload_len > 0);
-                /* Allocate a buffer for the read data to be written to */
-                c_ptr->payload = rtos_osal_malloc(c_ptr->payload_len);
-            } else {
-                xassert(msg_length >= sizeof(cmd_to_servicer_t));
-                xassert(c_ptr->payload_len == msg_length - sizeof(cmd_to_servicer_t));
-                c_ptr->payload = c_ptr->buf;
+            /* Keep larger reads supported for transports with wider lengths. */
+            uint8_t *payload = payload_len <= sizeof(read_buffer)
+                               ? read_buffer : rtos_osal_malloc(payload_len);
+            memset(payload, 0, payload_len);
+            command.payload = payload;
+            command.read_completion = &read_completion;
+            cmd_to_servicer_t *queued = &command;
+            rtos_osal_queue_send(command.queue, &queued, RTOS_OSAL_WAIT_FOREVER);
+            /* The servicer borrows the command and payload until it posts status. */
+            control_ret_t ret;
+            status = rtos_osal_queue_receive(&read_completion, &ret, RTOS_OSAL_WAIT_FOREVER);
+            xassert(status == RTOS_OSAL_SUCCESS);
+            if (ret != CONTROL_SUCCESS) {
+                memset(payload, 0, payload_len);
+                payload[0] = ret;
             }
-
-            rtos_osal_queue_send(c_ptr->queue, &c_ptr, RTOS_OSAL_WAIT_FOREVER);
+            rtos_intertile_tx_len(link, ctx->intertile_port, sizeof(ret) + payload_len);
+            rtos_intertile_tx_data(link, &ret, sizeof(ret));
+            rtos_intertile_tx_data(link, payload, payload_len);
+            if (payload != read_buffer) {
+                rtos_osal_free(payload);
+            }
+        } else {
+            size_t payload_len = command.payload_len;
+            xassert(payload_len == msg_length - sizeof(command));
+            cmd_to_servicer_t *queued = rtos_osal_malloc(msg_length);
+            *queued = command;
+            queued->payload = queued->buf;
+            queued->read_completion = NULL;
+            if (payload_len != 0) {
+                rtos_intertile_rx_data(link, queued->payload, payload_len);
+            }
+            rtos_osal_queue_send(queued->queue, &queued, RTOS_OSAL_WAIT_FOREVER);
         }
     }
 }
@@ -209,13 +225,17 @@ static control_ret_t do_command(device_control_t *ctx,
         } else { /* off tile case */
             size_t xfer_len = sizeof(cmd_to_servicer_t);
 
+            if (IS_CONTROL_CMD_READ(cmd) && payload_len == 0) {
+                return CONTROL_DATA_LENGTH_ERROR;
+            }
+
             if (!IS_CONTROL_CMD_READ(cmd)) {
                 xfer_len += payload_len;
             }
 
             rtos_intertile_tx_len(intertile_ctx, ctx->intertile_port, xfer_len);
             rtos_intertile_tx_data(intertile_ctx, c_ptr, sizeof(cmd_to_servicer_t));
-            if (!IS_CONTROL_CMD_READ(cmd)) {
+            if (!IS_CONTROL_CMD_READ(cmd) && payload_len != 0) {
                 rtos_intertile_tx_data(intertile_ctx, payload, payload_len);
             }
 
@@ -246,11 +266,11 @@ static control_ret_t do_command(device_control_t *ctx,
     }
 }
 
-void device_control_payload_transfer_bidir(device_control_t *ctx,
-                                              uint8_t *rx_buf,
-                                              const size_t rx_size,
-                                              uint8_t *tx_buf,
-                                              size_t *tx_size)
+control_ret_t device_control_payload_transfer_bidir(device_control_t *ctx,
+                                                    uint8_t *rx_buf,
+                                                    const size_t rx_size,
+                                                    uint8_t *tx_buf,
+                                                    size_t *tx_size)
 {
     control_ret_t ret;
     uint8_t servicer;
@@ -258,37 +278,37 @@ void device_control_payload_transfer_bidir(device_control_t *ctx,
     const size_t requested_payload_len = ctx->requested_payload_len;
     const control_resid_t requested_resid = ctx->requested_resid;
     const control_cmd_t requested_cmd = ctx->requested_cmd;
+    const size_t tx_capacity = *tx_size;
+    const int is_read = IS_CONTROL_CMD_READ(requested_cmd);
+    *tx_size = 0;
 
-    if (resource_table_search(ctx, requested_resid, &servicer) == 0) {
-        if(!IS_CONTROL_CMD_READ(requested_cmd)) // Write command
-        {
-            if(requested_payload_len > rx_size)
-            {
-                tx_buf[0] = CONTROL_DATA_LENGTH_ERROR;
-                ret = CONTROL_DATA_LENGTH_ERROR;
-            }
-            else
-            {
-                ret = do_command(ctx, servicer, requested_resid, requested_cmd, rx_buf, requested_payload_len);
-                tx_buf[0] = ret;
-            }
-        }
-        else // Read command
-        {
-            rtos_printf("do_read_command(), requested_resid %d, requested_cmd %d, requested_payload_len %d\n", requested_resid, requested_cmd, requested_payload_len);
-            ret = do_command(ctx, servicer, requested_resid, requested_cmd, tx_buf, requested_payload_len);
-            //tx_buf[0] = ret;
-            *tx_size = requested_payload_len;
-        }
-    }
-    else // Resource not found
-    {
+    if (is_read && (requested_payload_len == 0 || requested_payload_len > tx_capacity)) {
+        ret = CONTROL_DATA_LENGTH_ERROR;
+    } else if (resource_table_search(ctx, requested_resid, &servicer) != 0) {
         rtos_printf("resource %d not found\n", requested_resid);
-        tx_buf[0] = CONTROL_BAD_RESOURCE;
         ret = CONTROL_BAD_RESOURCE;
+    } else if (is_read) {
+        memset(tx_buf, 0, requested_payload_len);
+        ret = do_command(ctx, servicer, requested_resid, requested_cmd, tx_buf, requested_payload_len);
+        if (ret != CONTROL_SUCCESS) {
+            /* Keep read framing, but do not expose partial application data. */
+            memset(tx_buf, 0, requested_payload_len);
+            tx_buf[0] = ret;
+        }
+        *tx_size = requested_payload_len;
+    } else if (requested_payload_len > rx_size) {
+        ret = CONTROL_DATA_LENGTH_ERROR;
+    } else {
+        ret = do_command(ctx, servicer, requested_resid, requested_cmd, rx_buf, requested_payload_len);
+    }
+
+    if (!is_read && tx_capacity > 0) {
+        tx_buf[0] = ret;
+        *tx_size = 1;
     }
 
     ctx->last_status = ret;
+    return ret;
 }
 
 control_ret_t device_control_payload_transfer(device_control_t *ctx,

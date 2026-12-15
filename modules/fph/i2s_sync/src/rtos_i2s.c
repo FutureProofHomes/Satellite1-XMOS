@@ -12,6 +12,10 @@
 #include "rtos_interrupt.h"
 #include "rtos_i2s.h"
 
+#if appconfSPEAKER_EQ_ENABLED && appconfSPEAKER_EQ_PLAYOUT_PREFILL && THIS_XCORE_TILE == 1
+#include "speaker_eq/speaker_reference.h"
+#endif
+
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 
 #define ISR_RESUME_SEND_BM   0x01
@@ -66,6 +70,9 @@ static void i2s_receive(rtos_i2s_t *ctx, size_t num_in, const int32_t *i2s_sampl
             memcpy(&ctx->recv_buffer.buf[ctx->recv_buffer.write_index], i2s_sample_buf, num_in * sizeof(int32_t));
             buffer_words_written = num_in;
         } else {
+#if SPEAKER_REFERENCE_ALIGNED && appconfSPEAKER_ALIGNMENT_HIL
+            ++speaker_alignment_hil_rx_drops;
+#endif
             // rtos_printf("i2s rx overrun\n");
         }
     } else {
@@ -114,6 +121,9 @@ static void i2s_send(rtos_i2s_t *ctx, size_t num_out, int32_t *i2s_sample_buf)
             memcpy(i2s_sample_buf, &ctx->send_buffer.buf[ctx->send_buffer.read_index], 2 * sizeof(int32_t));
             buffer_words_read = 2;
         } else {
+#if SPEAKER_REFERENCE_ALIGNED && appconfSPEAKER_ALIGNMENT_HIL
+            ++speaker_alignment_hil_tx0_empty;
+#endif
             // rtos_printf("i2s tx underrun\n");
         }
     } else {
@@ -156,6 +166,9 @@ static void i2s_send(rtos_i2s_t *ctx, size_t num_out, int32_t *i2s_sample_buf)
             // rtos_printf("i2s tx underrun\n");
         }
 
+#if SPEAKER_REFERENCE_ALIGNED
+        speaker_reference_tx1(i2s_sample_buf + 2, buffer_words_read_1 != 0);
+#endif
         if (buffer_words_read_1 > 0) {
             ctx->send_buffer_1.read_index += buffer_words_read_1;
             if (ctx->send_buffer_1.read_index >= ctx->send_buffer_1.buf_size) {

@@ -15,11 +15,10 @@ on:
   # Allow manually triggering of the workflow.
   workflow_dispatch:
     inputs:
-      package_revision:
-        description: 'Debian packaging revision for the XMOS firmware package.'
+      firmware_version:
+        description: 'Firmware version (vMAJOR.MINOR.PATCH-dev[.N]); blank or dev uses the nearest Git tag.'
         type: string
         required: false
-        default: "1"
 
   # Allow workflow to be called from another.
   workflow_call:
@@ -28,12 +27,10 @@ on:
         description: 'The name to be given to the uploaded firmware artifact.'
         type: string
         required: true
-        default: ""
       firmware_version_string:
-        description: "The firmware version as string (or 'dev')."
+        description: 'The firmware version supplied by the release workflow.'
         type: string
-        required: false
-        default: "dev"
+        required: true
       package_revision:
         description: 'Debian packaging revision for the XMOS firmware package.'
         type: string
@@ -41,62 +38,69 @@ on:
         default: "1"
 
 env:
-  XCORE_BUILDER: "ghcr.io/xmos/xcore_builder:v3.1"
-  HOST_APPS_ARTIFACT_NAME: "host_apps"
+  # XMOS xcore_builder sha-f51b269, with XTC Tools 15.3.1 for Linux x86-64.
+  XCORE_BUILDER: "ghcr.io/xmos/xcore_builder@sha256:8f4eabab3f8f7cb4b094773a2820dc59e45950b9c825e168842c9d6b99d9f638"
   FIRMWARE_ARTIFACT_NAME: "satellite1_firmware"
   DEBIAN_PACKAGE_ARTIFACT_NAME: "satellite1_firmware_deb"
 
 jobs:
-  manifest_preflight:
-    name: Check firmware manifest
+  preflight:
+    name: Check firmware version
     runs-on: ubuntu-latest
     outputs:
-      requires_data_partition: ${{ steps.check_manifest.outputs.requires_data_partition }}
+      firmware_version: ${{ steps.resolve_version.outputs.firmware_version }}
+      package_debian: ${{ steps.resolve_version.outputs.package_debian }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
-      - name: Check for data partition builds
-        id: check_manifest
+      - name: Resolve firmware version
+        id: resolve_version
+        shell: bash
+        env:
+          # A reusable workflow inherits the caller's event and workflow ref.
+          MANUAL_BUILD: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, format('{0}/.github/workflows/apps.yml@', github.repository)) }}
+          MANUAL_VERSION: ${{ inputs.firmware_version }}
+          RELEASE_VERSION: ${{ inputs.firmware_version_string }}
         run: |
-          if awk '$1 !~ /^#/ && $3 == "Yes" { found = 1 } END { exit !found }' tools/ci/firmwares.txt; then
-            echo "requires_data_partition=true" >> "$GITHUB_OUTPUT"
+          if [[ "$MANUAL_BUILD" == true ]]; then
+            package_debian=false
+            version=$MANUAL_VERSION
+            if [[ -z "$version" || "$version" == dev ]]; then
+              if ! tag=$(git describe --tags --abbrev=0); then
+                echo "No reachable Git tag. Supply a development firmware version explicitly." >&2
+                exit 1
+              fi
+              version="${tag%%-*}-dev"
+            fi
+
+            # Firmware stores each version component and the prerelease counter in a byte.
+            component='(0|[1-9][0-9]{0,2})'
+            dev_version="^v${component}\.${component}\.${component}-dev(\.([1-9][0-9]{0,2}))?$"
+            if [[ ! "$version" =~ $dev_version ]] ||
+               (( BASH_REMATCH[1] > 255 || BASH_REMATCH[2] > 255 ||
+                  BASH_REMATCH[3] > 255 || BASH_REMATCH[5] > 255 )); then
+              echo "Expected vMAJOR.MINOR.PATCH-dev or vMAJOR.MINOR.PATCH-dev.N (components 0–255, N 1–255)." >&2
+              exit 1
+            fi
           else
-            echo "requires_data_partition=false" >> "$GITHUB_OUTPUT"
+            package_debian=true
+            version=$RELEASE_VERSION
+            if [[ -z "$version" || "$version" == *$'\n'* || "$version" == *$'\r'* ]]; then
+              echo "The release workflow must supply a non-empty, single-line firmware version." >&2
+              exit 1
+            fi
           fi
 
-  build_host_apps:
-    name: Build host applications
-    runs-on: ubuntu-latest
-    needs: manifest_preflight
-    if: ${{ needs.manifest_preflight.outputs.requires_data_partition == 'true' }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          submodules: recursive
-
-      - name: Pull XCORE builder
-        run: |
-          docker pull ${XCORE_BUILDER}
-
-      - name: Build
-        run: |
-          docker run --rm -u $(id -u):$(id -g) -w /ws -v ${{github.workspace}}:/ws ${XCORE_BUILDER} bash -l tools/ci/build_host_apps.sh
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.HOST_APPS_ARTIFACT_NAME }}
-          path: ./dist_host
+          printf 'Firmware version: %s\n' "$version"
+          printf 'firmware_version=%s\npackage_debian=%s\n' "$version" "$package_debian" >> "$GITHUB_OUTPUT"
 
   build_firmware:
     name: Build satellite xmos firmware
     runs-on: ubuntu-latest
-    needs:
-      - manifest_preflight
-      - build_host_apps
-    if: ${{ always() && needs.manifest_preflight.result == 'success' && (needs.build_host_apps.result == 'success' || needs.build_host_apps.result == 'skipped') }}
+    needs: preflight
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -107,47 +111,57 @@ jobs:
         run: |
           docker pull ${XCORE_BUILDER}
 
-      - name: Download host build artifacts
-        if: ${{ needs.manifest_preflight.outputs.requires_data_partition == 'true' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ env.HOST_APPS_ARTIFACT_NAME }}
-          path: ./dist_host
-
-      - name: write firmware_version.txt
+      - name: Verify XTC Tools version
         run: |
-          echo ${{ inputs.firmware_version_string }} > ${{github.workspace}}/firmware_version.txt
+          docker run --rm "$XCORE_BUILDER" bash -lc '
+            set -e
+            version=$(xcc --version)
+            printf "%s\n" "$version"
+            if ! grep -Fxq "XTC version: 15.3.1" <<< "$version"; then
+              echo "Expected XMOS XTC Tools 15.3.1" >&2
+              exit 1
+            fi
+          '
+
+      - name: Write firmware version
+        env:
+          FIRMWARE_VERSION: ${{ needs.preflight.outputs.firmware_version }}
+        run: |
+          printf '%s\n' "$FIRMWARE_VERSION" > firmware_version.txt
       
       - name: Build
         run: |
-          docker run --rm -u $(id -u):$(id -g) -w /ws -v ${{github.workspace}}:/ws ${XCORE_BUILDER} bash -l tools/ci/build_firmware.sh tools/ci/firmwares.txt
+          # Only upload output from this build.
+          rm -rf -- ./dist
+          docker run --rm -u "$(id -u):$(id -g)" -w /ws -v "$GITHUB_WORKSPACE:/ws" \
+            "$XCORE_BUILDER" bash -l tools/ci/build_firmware.sh tools/ci/firmwares.txt
 
       - name: Save metadata
         run: |
           bash tools/ci/log_metadata.sh ./dist/build_metadata.json
 
       - name: Package Satellite1 XMOS firmware for Debian
+        if: ${{ needs.preflight.outputs.package_debian == 'true' }}
         env:
           PACKAGE_REVISION: ${{ inputs.package_revision }}
         run: |
           bash tools/ci/package_firmware_deb.sh
 
-      - name: Determine artifact name
-        run: |
-          if [ ! -z "${{ inputs.firmware_artifact_name }}" ]; then
-            echo "FIRMWARE_ARTIFACT_NAME=${{ inputs.firmware_artifact_name }}" >> $GITHUB_ENV
-          fi
-
       - name: Save example app firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.FIRMWARE_ARTIFACT_NAME }}
+          name: ${{ inputs.firmware_artifact_name || env.FIRMWARE_ARTIFACT_NAME }}
+          if-no-files-found: error
+          overwrite: true
           path: |
             ./dist/*.*
             !./dist/*.deb
 
       - name: Save Debian package artifact
+        if: ${{ needs.preflight.outputs.package_debian == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.DEBIAN_PACKAGE_ARTIFACT_NAME }}
+          if-no-files-found: error
+          overwrite: true
           path: ./dist/*.deb
