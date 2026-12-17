@@ -28,6 +28,13 @@ static size_t bytes_avail = 0;
 static uint32_t dn_base_addr = 0;
 static size_t total_len = 0;
 
+void dfu_common_reset_download(void)
+{
+    bytes_avail = 0;
+    dn_base_addr = 0;
+    total_len = 0;
+}
+
 uint32_t dfu_common_write_to_flash(uint8_t alt,
                                    uint16_t block_num,
                                    uint8_t const *data,
@@ -110,8 +117,7 @@ uint32_t dfu_common_make_manifest()
         0,
         sizeof(dummy));
 
-    /* Reset download */
-    dn_base_addr = 0;
+    dfu_common_reset_download();
 
     // flashing op for manifest is complete without error
     // Application can perform checksum.

@@ -362,6 +362,7 @@ static void dfu_int_reset_state()
     dfu_data.move_to_error = false;
     dfu_data.move_to_error_status = DFU_INT_DFU_STATUS_OK;
     dfu_int_reset_download_buffer();
+    dfu_common_reset_download();
 }
 
 static void dfu_int_error(dfu_int_status_t status)
