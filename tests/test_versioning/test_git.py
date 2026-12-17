@@ -136,3 +136,22 @@ def test_clean_dev_builds_increment_even_for_same_commit(
     assert str(second_build.version) == "v1.2.3-dev.101"
     assert first_build.track_path == tmp_path / "v1.2.3-dev.100"
     assert second_build.track_path == tmp_path / "v1.2.3-dev.101"
+
+@patch("versioning.GitInfo.from_ws")
+def test_clean_dev_build_from_dev_tag(mock_from_ws, tmp_path, monkeypatch):
+    monkeypatch.setattr(versioning, "DEFAULT_DEV_TRACK_PATH", tmp_path)
+    mock_from_ws.return_value = GitInfo(
+        branch="feature",
+        commit="abc123",
+        last_tag="v1.2.3-dev.154",
+        status_str="",
+    )
+
+    tracked_build = track_dev_build(
+        argparse.Namespace(
+            variant="satellite1_firmware_fixed_delay",
+            build_dir=tmp_path,
+        )
+    )
+
+    assert str(tracked_build.version) == "v1.2.3-dev.100"

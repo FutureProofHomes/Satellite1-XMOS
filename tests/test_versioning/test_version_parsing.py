@@ -28,3 +28,9 @@ def test_invalid_version_string(invalid_version):
     with pytest.raises(SystemExit):
         XMOSVersion.from_string(invalid_version)
 
+@pytest.mark.parametrize(
+    "version_str",
+    ["v1.2.3", "v1.2.3-beta.4", "v1.2.3-dev", "v1.2.3-dev.154"],
+)
+def test_set_to_dev_returns_untracked_dev_version(version_str):
+    assert str(XMOSVersion.from_string(version_str).set_to_dev()) == "v1.2.3-dev"
