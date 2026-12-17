@@ -63,6 +63,10 @@ if [[ ! "$package_revision" =~ ^[A-Za-z0-9.+~]+$ ]]; then
     echo "ERROR: invalid Debian packaging revision: $package_revision" >&2
     exit 1
 fi
+# Debian sorts "1.2.0-beta.0" after "1.2.0", but "1.2.0~beta.0" before it.
+if [[ "$debian_upstream_version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)[-.]?([A-Za-z].*)$ ]]; then
+    debian_upstream_version="${BASH_REMATCH[1]}~${BASH_REMATCH[2]}"
+fi
 package_version="${debian_upstream_version}-${package_revision}"
 
 shopt -s nullglob
