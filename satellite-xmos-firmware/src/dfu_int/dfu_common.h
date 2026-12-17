@@ -35,6 +35,15 @@ uint32_t dfu_common_write_to_flash(uint8_t alt,
                                    uint16_t length);
 
 /**
+ * \brief Forget the current download's partition, address and length.
+ *
+ * Must be called whenever a download ends, including when it is aborted or
+ *   fails, so that the next one selects its own partition and starts with the
+ *   full space available.
+ */
+void dfu_common_reset_download(void);
+
+/**
  * \brief Handle a DFU request to perform a manifestation phase.
  *
  * This function will ensure that all the data to be written to the flash memory
