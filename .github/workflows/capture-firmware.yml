@@ -23,6 +23,11 @@ jobs:
 
       - name: Build XMOS capture image
         run: |
+          # The firmware's bare "dev" version assumes a reachable release tag.
+          # Give this feature-branch build an explicit development version.
+          tag="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | sed -n '1p')"
+          base="$(printf '%s' "${tag:-v0.0.0}" | sed -E 's/^(v[0-9]+\.[0-9]+\.[0-9]+).*$/\1/')"
+          printf '%s' "${base}-dev" > firmware_version.txt
           docker run --rm -u "$(id -u):$(id -g)" -w /ws -v "$PWD:/ws" \
             ghcr.io/xmos/xcore_builder:v3.1 bash -lc '
               set -e
