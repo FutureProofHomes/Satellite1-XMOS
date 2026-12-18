@@ -1,0 +1,52 @@
+name: Build Capture Firmware
+
+on:
+  push:
+    branches: [feat/four-mic-usb-capture]
+    paths:
+      - .github/workflows/capture-firmware.yml
+      - tools/esp_capture/**
+      - satellite-xmos-firmware/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  capture-firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Build XMOS capture image
+        run: |
+          docker run --rm -u "$(id -u):$(id -g)" -w /ws -v "$PWD:/ws" \
+            ghcr.io/xmos/xcore_builder:v3.1 bash -lc '
+              set -e
+              source tools/ci/helper_functions.sh
+              setup_python_env "$PWD"
+              cmake -B build/raw-capture-podman --toolchain xmos_cmake_toolchain/xs3a.cmake
+              cmake --build build/raw-capture-podman --target create_flash_img_satellite1_firmware_raw_capture_esp -j 4
+            '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: satellite1-raw-capture-xmos
+          path: |
+            build/raw-capture-podman/satellite1_firmware_raw_capture_esp.factory.bin
+            build/raw-capture-podman/satellite1_firmware_raw_capture_esp.factory.md5
+          if-no-files-found: error
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Compile-check the ESP32 Wi-Fi bridge
+        run: |
+          python -m pip install esphome==2026.10.2
+          printf 'wifi_ssid: "capture-build-test"\nwifi_password: "not-a-real-password"\nsat1_capture_token: "%064d"\n' 0 \
+            > tools/esp_capture/secrets.yaml
+          esphome compile tools/esp_capture/bridge-wifi.yaml

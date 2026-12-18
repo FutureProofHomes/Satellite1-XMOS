@@ -3,7 +3,9 @@
 The factory-assembled Satellite1.1 Smart Speaker exposes the ESP32's USB-C
 port. This development firmware pair sends capture audio over the board's
 internal I²S link, then out the ESP32's USB serial port. No enclosure
-disassembly or network access is required for recording.
+disassembly or network access is required for USB recording. The Wi-Fi
+variant also streams captures over TCP, so the Satellite1 can be powered
+from a wall adapter while you record from another machine.
 
 The recorder writes a six-channel, signed 32-bit PCM WAV at 16 kHz. Channels
 1–4 are the unprocessed PCM from the East, West, North, and South microphones.
@@ -50,7 +52,43 @@ retain all 32 bits. No mic gain, AEC, IC, NS, or AGC is applied.
    Close any serial monitor first. The `flash-xmos` command waits for the
    vendor flasher to report a verified image.
 
-## Record
+## Enable Wi-Fi recording
+
+Use `tools/esp_capture/bridge-wifi.yaml` instead of `bridge.yaml` in the
+ESPHome **compile** and **USB upload** commands above. Both variants use the
+same XMOS capture image. Run `record.py --port /dev/ttyACM0 flash-xmos` over
+USB if that image isn't already installed. USB remains available for capture
+and recovery, including when Wi-Fi cannot connect.
+
+Create `tools/esp_capture/secrets.yaml` (ignored by Git):
+
+```yaml
+wifi_ssid: "your network"
+wifi_password: "your Wi-Fi password"
+sat1_capture_token: "paste the 64 lowercase hex characters here"
+```
+
+Generate the token with `python -c 'import secrets; print(secrets.token_hex(32))'`.
+Set `SAT1_CAPTURE_TOKEN` on the recorder machine to the same value; for
+example, in Bash enter `read -rs SAT1_CAPTURE_TOKEN; export SAT1_CAPTURE_TOKEN`
+and paste the token. Use the capture bridge only on a trusted LAN: the token,
+audio, and playback traffic are not encrypted. This capture config has no OTA
+listener or Home Assistant API.
+
+After connecting to Wi-Fi, record with:
+
+```sh
+python tools/esp_capture/record.py --host satellite1-raw-capture.local \
+  record capture.wav --seconds 30
+```
+
+Use the device's IPv4 address if `.local` discovery isn't available. The
+bridge listens on TCP port `6054`. Add `--playback playback.wav` (and
+optionally `--digital-playback`) just as for USB. Only one capture can run at
+a time, and the recorder publishes the WAV only after validating the sample
+sequence and receiving confirmation that the take ended.
+
+## Record over USB
 
 Run the recorder from Linux, using the Satellite1's USB serial device.
 

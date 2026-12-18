@@ -2,6 +2,7 @@ substitutions:
   xmos_image: "../../build/raw-capture-podman/satellite1_firmware_raw_capture_esp.factory.bin"
   xmos_md5: "../../build/raw-capture-podman/satellite1_firmware_raw_capture_esp.factory.md5"
   xmos_version: "v1.0.3-dev"
+  capture_ota_platform: esphome
 
 esphome:
   name: satellite1-raw-capture
@@ -70,7 +71,7 @@ wifi:
   enable_on_boot: false
 http_request:
 ota:
-  - platform: esphome
+  - platform: ${capture_ota_platform}
 
 memory_flasher:
   - platform: satellite1

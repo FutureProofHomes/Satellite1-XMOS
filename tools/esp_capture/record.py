@@ -3,21 +3,21 @@
 
 import argparse
 from contextlib import contextmanager, ExitStack
-import fcntl
 import math
 import os
 from pathlib import Path
 import select
+import socket
 import struct
 import sys
 import tempfile
-import termios
 import time
-import tty
 import wave
 
 
 RATE = 16000
+TCP_PORT = 6054
+TCP_TOKEN_ENV = "SAT1_CAPTURE_TOKEN"
 BLOCK_FRAMES = 240
 FRAME = struct.Struct("<6I")
 BLOCK_BYTES = BLOCK_FRAMES * FRAME.size
@@ -62,6 +62,10 @@ class UsbTerminal:
 
 @contextmanager
 def open_usb_terminal(path, timeout):
+    import fcntl
+    import termios
+    import tty
+
     fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -74,6 +78,49 @@ def open_usb_terminal(path, timeout):
         yield UsbTerminal(fd, timeout)
     finally:
         os.close(fd)
+
+
+class TcpConnection:
+    def __init__(self, sock, timeout):
+        self.sock = sock
+        self.timeout = timeout
+
+    def read(self, count):
+        data = bytearray()
+        deadline = time.monotonic() + self.timeout
+        while len(data) < count:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self.sock.settimeout(remaining)
+            try:
+                chunk = self.sock.recv(count - len(data))
+            except TimeoutError:
+                break
+            if not chunk:
+                raise CaptureError("ESP32 TCP connection closed during capture")
+            data.extend(chunk)
+        return data
+
+    def write(self, data):
+        self.sock.settimeout(self.timeout)
+        try:
+            self.sock.sendall(data)
+        except TimeoutError as error:
+            raise CaptureError("Timed out writing to the ESP32 over TCP") from error
+
+
+@contextmanager
+def open_tcp_connection(host, port, token, timeout=2):
+    if len(token) != 64 or any(char not in "0123456789abcdef" for char in token):
+        raise CaptureError(f"Set {TCP_TOKEN_ENV} to the capture token (64 lowercase hex characters)")
+    with socket.create_connection((host, port), timeout=timeout) as sock:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        connection = TcpConnection(sock, timeout)
+        connection.write(token.encode("ascii"))
+        if read_exact(connection, 8) != b"SAT1AUTH":
+            raise CaptureError("ESP32 rejected the TCP capture token")
+        yield connection
 
 
 def frame_tag(data, offset):
@@ -105,7 +152,7 @@ class CaptureDecoder:
                     self.next_sequence = sequence
                     break
             else:
-                # Preserve candidate frames that may span the USB boundary.
+                # Preserve candidate frames that may span a block boundary.
                 self.pending = data[-(sync_count - 1) * FRAME.size:]
                 return b""
 
@@ -148,13 +195,15 @@ def record(connection, output, frames, playback, digital_playback=False):
     else:
         connection.write(b"SAT1PLY1" if playback else b"SAT1REC1")
     reply = read_exact(connection, 8)
+    if reply == b"SAT1BUSY":
+        raise CaptureError("ESP32 is already capturing or flashing; retry when it is idle")
     if reply == b"SAT1PCM0":
         print("Speaker amplifier did not start; recording microphones and digital references.", file=sys.stderr)
     elif reply != b"SAT1PCM1":
         raise CaptureError("ESP32 did not start the capture bridge")
 
-    # Keep several replies in flight so USB scheduling cannot stall I2S
-    # on every block. The three packets fit in the ESP32's USB RX ring.
+    # Keep several replies in flight to absorb transport latency.
+    # The three packets also fit in the ESP32's USB RX ring.
     for index in range(PLAYBACK_QUEUE_BLOCKS):
         send_playback(connection, playback, index * BLOCK_FRAMES)
     queued_frames = PLAYBACK_QUEUE_BLOCKS * BLOCK_FRAMES
@@ -206,7 +255,10 @@ def capture_to_file(connection, options):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", default="/dev/ttyACM0")
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument("--port", default="/dev/ttyACM0", help="ESP32 USB serial device")
+    transport.add_argument("--host", help=f"ESP32 Wi-Fi host; reads the token from {TCP_TOKEN_ENV}")
+    parser.add_argument("--tcp-port", type=int, help=f"TCP capture port (default {TCP_PORT})")
     commands = parser.add_subparsers(dest="command", required=True)
     capture = commands.add_parser("record")
     capture.add_argument("output", type=Path)
@@ -215,12 +267,25 @@ def main():
     capture.add_argument("--digital-playback", action="store_true", help="Send playback without enabling the amplifier")
     commands.add_parser("flash-xmos", help="Write the XMOS factory image embedded in the ESP32 bridge")
     options = parser.parse_args()
+    if options.host == "":
+        parser.error("--host requires a hostname or IP address")
+    if options.host and options.command == "flash-xmos":
+        parser.error("flash-xmos requires USB; use --port instead of --host")
+    if options.tcp_port is not None and (not options.host or not 1 <= options.tcp_port <= 65535):
+        parser.error("--tcp-port requires --host and a port between 1 and 65535")
 
     try:
-        with open_usb_terminal(options.port, 120 if options.command == "flash-xmos" else 2) as connection:
+        if options.host:
+            session = open_tcp_connection(options.host, options.tcp_port or TCP_PORT, os.getenv(TCP_TOKEN_ENV, ""))
+        else:
+            session = open_usb_terminal(options.port, 120 if options.command == "flash-xmos" else 2)
+        with session as connection:
             if options.command == "flash-xmos":
                 connection.write(b"SAT1FLS1")
-                if read_exact(connection, 8) != b"SAT1OK01":
+                reply = read_exact(connection, 8)
+                if reply == b"SAT1BUSY":
+                    raise CaptureError("ESP32 is already capturing or flashing; retry when it is idle")
+                if reply != b"SAT1OK01":
                     raise CaptureError("The bridge could not flash or verify the embedded XMOS image")
                 print("XMOS capture image flashed and verified.")
             else:

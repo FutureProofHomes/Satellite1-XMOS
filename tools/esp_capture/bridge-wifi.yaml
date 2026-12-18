@@ -1,0 +1,22 @@
+packages:
+  usb_capture: !include bridge.yaml
+
+substitutions:
+  capture_token: !secret sat1_capture_token
+  # The vendor XMOS flasher needs the OTA backend headers. The pull-only
+  # platform provides them without opening an OTA listener.
+  capture_ota_platform: http_request
+
+esphome:
+  on_boot:
+    # Start after the shared I2S and USB bridge has been initialized.
+    priority: -101
+    then:
+      - lambda: sat1_capture::start_tcp(6054, "${capture_token}");
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  enable_on_boot: true
+  power_save_mode: none
+  reboot_timeout: 0s
