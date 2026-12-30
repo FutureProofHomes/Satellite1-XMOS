@@ -280,6 +280,7 @@ void gpio_servicer_init(device_control_gpio_ctx_t *ctx, rtos_gpio_t *gpio_ctx, d
     
     ctx->servicer = &servicer;    
     ctx->gpio_ctx = gpio_ctx;
+    gpio_servicer_gpio_ctx = gpio_ctx; /* used by the command handlers */
     ctx->num_of_ports = num_of_ports;
     ctx->port_defs = port_defs;
     
